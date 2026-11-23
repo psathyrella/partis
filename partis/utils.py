@@ -6149,7 +6149,7 @@ def run_proc_functions(procs, n_procs=None, debug=False):  # <procs> is a list o
         proc.join()
         if proc.exitcode != 0:
             failed.append((iproc, proc.exitcode))
-    if len(failed) > 0:  # procs are named at construction, so this says which one
+    if len(failed) > 0:  # procs can be named at construction (name=), so this says which one
         raise Exception('%d of %d proc fcns failed: %s' % (len(failed), len(started), ', '.join('%s exited %d' % (started[i].name, c) for i, c in failed)))
 
 # ----------------------------------------------------------------------------------------
@@ -7476,9 +7476,12 @@ def read_mute_freq_sums(sfn):
     with open(sfn) as sfile:
         for iline, line in enumerate(csv.DictReader(sfile)):
             try:
-                sums[line['region']] = (float(line['sum']), int(line['n_seqs']))
+                region, rsum = line['region'], (float(line['sum']), int(line['n_seqs']))
             except (KeyError, TypeError, ValueError) as err:
                 raise Exception('could not read row %d of %s (%s: %s)' % (iline + 1, sfn, type(err).__name__, err))
+            if region in sums:
+                raise Exception('region \'%s\' appears more than once in %s' % (region, sfn))
+            sums[region] = rsum
     if len(sums) == 0:
         raise Exception('no rows in %s' % sfn)
     return sums
