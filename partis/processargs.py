@@ -524,6 +524,8 @@ def process(args):
         if args.simulate_from_scratch:
             args.rearrange_from_scratch = True
             args.mutate_from_scratch = True
+        if args.rearrange_from_scratch and args.allowed_cdr3_lengths is not None and not args.paired_loci and not args.allow_nonfunctional_scratch_seqs and any(l % 3 != 0 for l in args.allowed_cdr3_lengths):  # (with --paired-loci, each locus's subprocess checks its own)
+            raise Exception('--allowed-cdr3-lengths must all be multiples of 3 when rearranging from scratch, unless --allow-nonfunctional-scratch-seqs is set (got %s)' % ' '.join(str(l) for l in args.allowed_cdr3_lengths))
         if args.rearrange_from_scratch and not args.force_dont_generate_germline_set:  # i would probably just default to always generating germline sets when rearranging from scratch, but bin/test-germline-inference.py (and any other case where you want to dramatically restrict the germline set) really argue for a way to force just using the genes in the germline dir
             args.generate_germline_set = True
         if args.flat_mute_freq or args.same_mute_freq_for_all_seqs:
@@ -627,16 +629,8 @@ def process(args):
             raise Exception('can\'t yet handle single-chain --correlation-values and --paired-correlation-values at the same time')
         if args.locus is not None and not utils.has_d_gene(args.locus) and args.paired_correlation_values is not None and args.heavy_chain_event_fname is None:
             raise Exception('if --paired-correlation-values is set for light chain, you have to also set --heavy-chain-event-fname')
-
-        if args.allowed_cdr3_lengths is not None and not args.paired_loci and args.rearrange_from_scratch and any(l < 30 for l in args.allowed_cdr3_lengths):  # ick
-            factor = 3
-            print('  note: asked for cdr3 lengths <30 with --rearrange-from-scratch set, so increasing scratch mean deletion lengths and decreasing scratch mean insertion lengths (the part above 1) by factor of %.1f:' % factor)
-            # lengths are drawn as geometric(1/mean) - 1, so scale only the part above 1
-            for tdict, tfact in zip([utils.scratch_mean_erosion_lengths[args.locus], utils.scratch_mean_insertion_lengths[args.locus]], [factor, 1./factor]):
-                for tstr in tdict:
-                    newval = 1 + tfact * (tdict[tstr] - 1) if tdict[tstr] > 0 else 0.
-                    print('    %8s  %5.1f --> %5.1f' % (tstr, tdict[tstr], newval))
-                    tdict[tstr] = newval
+        if args.uid_hash_len is not None and (args.uid_hash_len < 1 or args.uid_hash_len > 32):  # md5 hex digests are 32 chars, so a larger value would silently give 32
+            raise Exception('--uid-hash-len must be between 1 and 32, but got %d' % args.uid_hash_len)
 
     if args.parameter_dir is not None and not args.paired_loci:  # if we're splitting loci, this isn't the normal parameter dir, it's a parent of that
         args.parameter_dir = args.parameter_dir.rstrip('/')
