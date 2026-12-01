@@ -1,3 +1,5 @@
+import io
+import math
 import multiprocessing
 import os
 import random
@@ -620,6 +622,173 @@ def test_merge_evidence_pvalue_matches_inline_reference():
     assert n_below_one > 0
 
 
+def _scan_bin_full_pairs_reference(clusters_uid_muts, n_seqs, spill_f, sample_cap, max_cutoff, seed=1):
+    # the scan as a loop over the pairs: one _PerUidPvalCache, one struct per pair under max_cutoff
+    rng = random.Random(seed)
+    cache = prf._PerUidPvalCache(n_seqs, prf.WEIGHT_GRID_NATS)
+    freq_cache, obs_cache = {}, {}
+    sample, n_seen, n_total = [], 0, 0
+    cand_counts = [0] * len(prf.WEIGHTED_DESCENT_CAND)
+    for cluster, uid_muts in clusters_uid_muts:
+        members = list(cluster)
+        n = len(members)
+        order = sorted(range(n), key=lambda i: -len(uid_muts.get(members[i], {}) or {}))
+        for u in members:
+            freq_cache[u], obs_cache[u] = prf.uid_param_dir_freqs(u, uid_muts.get(u, {}), None, None, None)
+        pairs_here = []
+        for idx, i in enumerate(order):
+            mi = uid_muts.get(members[i])
+            if not mi:
+                continue
+            ui = members[i]
+            for o in order[idx + 1:]:
+                mo = uid_muts.get(members[o])
+                if not mo:
+                    continue
+                uo = members[o]
+                p = prf.weighted_shared_descent_pvalue(mi, mo, freq_cache[ui], freq_cache[uo], n_seqs, n_obs_a=obs_cache[ui], n_obs_b=obs_cache[uo],
+                                                       cache=cache, uid_a=ui, uid_b=uo)
+                if p >= 1.0:
+                    continue
+                if struct.unpack('<f', struct.pack('<f', p))[0] < max_cutoff:
+                    pairs_here.append((i, o, p))
+                n_total += 1
+                for k, cut in enumerate(prf.WEIGHTED_DESCENT_CAND):
+                    if p < cut:
+                        cand_counts[k] += 1
+                if len(sample) < sample_cap:
+                    sample.append(p)
+                else:
+                    j = rng.randint(0, n_seen)
+                    if j < sample_cap:
+                        sample[j] = p
+                n_seen += 1
+        spill_f.write(struct.pack(prf._PAIR_BLOCK_HEADER, len(pairs_here)))
+        for i, o, p in pairs_here:
+            spill_f.write(struct.pack(prf._PAIR_RECORD, i, o, p))
+    return (sample, cand_counts, n_total), cache
+
+
+def _random_descent_clusters(rng):
+    clusters = []
+    for ic, n in enumerate([1, 2, 3, 8, 25, 60, 2, 40, 1, 12]):
+        fams = [{pos: rng.choice('ACG') for pos in rng.sample(range(40), rng.randint(1, 6))} for _ in range(rng.randint(1, 4))]
+        members, uid_muts = ['c%d-%d' % (ic, i) for i in range(n)], {}
+        for uid in members:
+            roll = rng.random()
+            if roll < 0.05:  # no sw naive
+                continue
+            uid_muts[uid] = {} if roll < 0.1 else {**rng.choice(fams), **{pos: rng.choice('ACGT') for pos in rng.sample(range(40), rng.randint(0, 5))}}
+        clusters.append((members, uid_muts))
+    return clusters
+
+
+def _random_uid_freqs(uid, muts, *args, **kwargs):
+    # stands in for uid_param_dir_freqs: a frequency per (uid, mutation), some over 1 and some with a count
+    freqs, obs = {}, {}
+    for pos, base in muts.items():
+        rng = random.Random('%s-%d-%s' % (uid, pos, base))
+        freqs[(pos, base)] = rng.choice([10 ** rng.uniform(-4, -0.3)] * 8 + [1.0, 1.5])
+        if rng.random() < 0.5:
+            obs[(pos, base)] = rng.randint(1, 5000)
+    return freqs, obs
+
+
+def test_scan_bin_full_pairs_matches_pair_loop(monkeypatch):
+    monkeypatch.setattr(prf, 'uid_param_dir_freqs', _random_uid_freqs)
+    clusters = _random_descent_clusters(random.Random(21))
+    n_seqs = sum(len(c) for c, _ in clusters)
+    n_spilled = {}
+    for sample_cap, max_cutoff in [(7, prf.WEIGHTED_DESCENT_MAX_CUTOFF), (300, float('inf')), (2000000, prf.WEIGHTED_DESCENT_MAX_CUTOFF), (2000000, 1e-1)]:
+        ref_f = io.BytesIO()
+        ref, cache = _scan_bin_full_pairs_reference(clusters, n_seqs, ref_f, sample_cap, max_cutoff)
+        assert ref[2] > 300 and any(cache.use_curve.values()) and len(cache.use_curve) < len(cache.trunc_cost)  # both the dp and the curve
+        n_spilled[max_cutoff] = (len(ref_f.getvalue()) - len(clusters) * struct.calcsize(prf._PAIR_BLOCK_HEADER)) // prf._PAIR_RECORD_SIZE
+        for block_cells in (1, 13, 500, prf.SHARED_DESCENT_SCAN_BLOCK_CELLS):
+            spill_f = io.BytesIO()
+            assert prf._scan_bin_full_pairs(clusters, None, None, None, n_seqs, spill_f, sample_cap=sample_cap, block_cells=block_cells, max_cutoff=max_cutoff) == ref
+            assert spill_f.getvalue() == ref_f.getvalue()
+    assert 0 < n_spilled[prf.WEIGHTED_DESCENT_MAX_CUTOFF] < n_spilled[1e-1] < n_spilled[float('inf')] == ref[2]
+
+
+def _split_by_pair_dict_reference(spill_f, members, uid_muts, alpha, n_seqs):
+    # the second pass as a dict of every kept pair of the cluster, looked up for each centroid and unassigned member
+    n_pairs, = struct.unpack(prf._PAIR_BLOCK_HEADER, spill_f.read(struct.calcsize(prf._PAIR_BLOCK_HEADER)))
+    if n_pairs == 0:  # no block to look up in, so the split scores the pairs itself
+        return prf.split_by_weighted_descent(members, uid_muts, None, None, None, n_seqs, alpha)
+    pair_pvals = {(i, o): p for i, o, p in struct.iter_unpack(prf._PAIR_RECORD, spill_f.read(prf._PAIR_RECORD_SIZE * n_pairs))}
+    n = len(members)
+    if n <= 1:
+        return [list(members)]
+    order = sorted(range(n), key=lambda i: -len(uid_muts.get(members[i], {}) or {}))
+    assigned, clusters = [False] * n, []
+    for i in order:
+        if assigned[i]:
+            continue
+        assigned[i] = True
+        sub = [members[i]]
+        for o in order:
+            if assigned[o] or not uid_muts.get(members[i]) or not uid_muts.get(members[o]):
+                continue
+            if pair_pvals.get((i, o), pair_pvals.get((o, i), 1.0)) < alpha:
+                sub.append(members[o])
+                assigned[o] = True
+        clusters.append(sub)
+    return clusters
+
+
+def test_split_by_links_matches_pair_dict(monkeypatch):
+    monkeypatch.setattr(prf, 'uid_param_dir_freqs', _random_uid_freqs)
+    clusters = _random_descent_clusters(random.Random(22))
+    n_seqs = sum(len(c) for c, _ in clusters)
+    def spill(max_cutoff):
+        spill_f = io.BytesIO()
+        prf._scan_bin_full_pairs(clusters, None, None, None, n_seqs, spill_f, max_cutoff=max_cutoff)
+        return spill_f.getvalue()
+
+    n_split = 0
+    for alpha in (1e-1, 1e-3, 1e-6, 1e-12):
+        # the reference reads every pair, the split only the pairs a cutoff up to max_cutoff can link
+        for max_cutoff in (alpha, 1e-1, float('inf')):
+            ref_f, new_f = io.BytesIO(spill(float('inf'))), io.BytesIO(spill(max_cutoff))
+            for members, uid_muts in clusters:
+                ref = _split_by_pair_dict_reference(ref_f, members, uid_muts, alpha, n_seqs)
+                links = prf._read_pair_links(new_f, alpha, len(members), chunk=3)
+                assert prf.split_by_weighted_descent(members, uid_muts, None, None, None, n_seqs, alpha, links=links) == ref
+                n_split += 1 < len(ref) < len(members)
+            assert new_f.read() == b'' and ref_f.read() == b''
+    assert n_split > 12
+
+
+def test_tail_dps_match_tail_dp():
+    rng = random.Random(23)
+    for _ in range(200):
+        wb = {(pos, 'A'): (10 ** rng.uniform(-4, 0), rng.choice([0, 0, 1, 2, 5, 9, 14, 30])) for pos in range(rng.randint(1, 25))}
+        total = sum(nbin for _, nbin in wb.values())
+        if total == 0:
+            continue
+        t_obs_list = [rng.randint(1, total) for _ in range(rng.randint(0, 6))] + [total]  # on lists and on arrays
+        tails = [prf._tail_dp(wb, t_obs) for t_obs in t_obs_list]
+        assert prf._tail_dps(wb, t_obs_list) == (tails, None)
+        assert prf._tail_dps(wb, t_obs_list, with_curve=True) == (tails, prf._build_survival_curve(wb)[0])
+    assert prf._tail_dps(wb, []) == ([], None)
+    assert prf._tail_dps(wb, [], with_curve=True) == ([], prf._build_survival_curve(wb)[0])
+
+
+def test_randint_stream_matches_randint():
+    for seed in (1, 7):
+        for chunk in (1, 5, 64, prf.RESERVOIR_DRAW_CHUNK):
+            rng, stream = random.Random(seed), prf._RandintStream(seed, chunk=chunk)
+            # runs that cross a power of two, start at 0, and need a second generator word
+            for n_first, count in [(0, 40), (40, 300), (340, 1), (341, 0), (5000, 3000), (2 ** 20 - 50, 100), (2 ** 32 - 5, 20), (2 ** 40 + 3, 50)]:
+                assert stream.draws(n_first, count).tolist() == [rng.randint(0, n) for n in range(n_first, n_first + count)]
+
+
+def test_scan_bin_full_pairs_raises_on_repeated_uid():
+    with pytest.raises(Exception, match='more than once'):
+        prf._scan_bin_full_pairs([(['a', 'b'], {}), (['b', 'c'], {})], None, None, None, 4, io.BytesIO())
+
+
 class _FakeParter(object):
     def __init__(self, workdir):
         self.args = type('args', (), {'workdir': workdir})()
@@ -835,3 +1004,10 @@ def test_job_memory(monkeypatch):
     monkeypatch.setenv('SLURM_MEM_PER_CPU', '0')
     assert utils.job_memory() == psutil.virtual_memory().total
     assert 2**20 < utils.peak_rss() < psutil.virtual_memory().total and 0.05 < utils.current_rss() / utils.peak_rss() < 1.5  # both in bytes
+
+
+def test_max_cutoff_is_loosest_derived_cutoff():
+    # every candidate with an expected null count is at or under it, and it is one of them
+    fit = (1.0, -math.log10(prf.WEIGHTED_DESCENT_FIT_FLOOR), 0.5)
+    reachable = [cut for cut in prf.WEIGHTED_DESCENT_CAND if prf._expected_null_below(cut, fit, 100) is not None]
+    assert max(reachable) == prf.WEIGHTED_DESCENT_MAX_CUTOFF < prf.WEIGHTED_DESCENT_FIT_FLOOR
