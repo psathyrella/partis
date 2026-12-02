@@ -275,6 +275,7 @@ def setup_ha_job(args):
         args.parameter_dir = locus_parameter_dir(args.parameter_dir, args.locus)
     gldir = ha_germline_dir(args, args.parameter_dir, args.locus)
     args.is_data, args.refuse_to_cache_parameters, args.naive_vsearch, args.n_procs = True, True, False, 1
+    args.dont_calculate_annotations = True  # only a job's partition is kept
     args.random_seed = 0
     ha_repartition.seed_all(args.random_seed)
     return glutils.read_glfo(gldir, args.locus, only_genes=args.only_genes)
