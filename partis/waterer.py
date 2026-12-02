@@ -120,7 +120,7 @@ class Waterer(object):
             itry += 1
 
         self.finalize(cachefname)
-        print('    water time: %.1f  (ig-sw %.1f  processing %.1f)' % (time.time() - start, time.time() - processing_start, self.ig_sw_time))
+        print('    water time: %.1f  (ig-sw %.1f  processing %.1f)' % (time.time() - start, self.ig_sw_time, time.time() - processing_start))
 
     # ----------------------------------------------------------------------------------------
     def clean_cache(self, cache_path):
