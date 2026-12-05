@@ -273,8 +273,6 @@ def prepare_all(disjoint_dir, groups, locus, n_bundles, count_collapsed=None, mi
     None the sw count stands unconfirmed). With write_plan False the task list and bundle list
     are not written, so a later run makes its own plan. Returns (specs, jobs, bundles)."""
     from partis import utils
-    if locus != 'igh':  # multi-proc HA is validated on heavy chain only
-        multiproc_min_collapsed = None
     specs = group_specs(disjoint_dir, groups, locus)
     todo = [s for s in specs if not os.path.exists(s['harep_out'])]  # existence is ha-repartition's completion signal, so a truncated output is never re-made
     results = utils.map_groups(_prepare_group, [(s, min_cluster_size, multiproc_min_collapsed) for s in todo], n_procs,

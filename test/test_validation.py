@@ -397,10 +397,11 @@ def test_ha_cluster_seqs_from_group_inputs(ha_only_dir, capsys):
         ha_repartition.cluster_seqs(dict(job, infname=os.path.join(str(ha_only_dir), 'none', 'input.fa')), 'igh', {})
 
 
-def test_ha_prepare_multiproc_tier(tmp_path, ha_only_dir):
+@pytest.mark.parametrize('locus', ['igh', 'igk'])
+def test_ha_prepare_multiproc_tier(tmp_path, ha_only_dir, locus):
     outdir = copy_dir(ha_only_dir, tmp_path / 'out')
-    ddir, manifest = locus_manifest(outdir, 'igh')
-    for spec in ha_repartition.group_specs(ddir, manifest['groups'], 'igh'):
+    ddir, manifest = locus_manifest(outdir, locus)
+    for spec in ha_repartition.group_specs(ddir, manifest['groups'], locus):
         os.remove(spec['harep_out'])
     drop_ha_results(ddir)  # finished clusters skip the confirmation
     # confirm half the candidates, so both outcomes of the confirmation are covered
@@ -408,17 +409,12 @@ def test_ha_prepare_multiproc_tier(tmp_path, ha_only_dir):
     def count_collapsed(candidates):
         confirmed.extend(j['cluster_id'] for j in candidates[::2])
         return [2 if j['cluster_id'] in confirmed else 1 for j in candidates]
-    _, jobs, bundles = ha_repartition.prepare_all(ddir, manifest['groups'], 'igh', 4, count_collapsed=count_collapsed, multiproc_min_collapsed=2)
+    _, jobs, bundles = ha_repartition.prepare_all(ddir, manifest['groups'], locus, 4, count_collapsed=count_collapsed, multiproc_min_collapsed=2)
     multi = [j for j in jobs if j['n_procs'] > 1]
     assert len(multi) > 0 and sorted(j['cluster_id'] for j in multi) == sorted(confirmed)
     assert jobs[:len(multi)] == multi
-    assert bundles == ha_repartition.read_bundle_list(ha_repartition.bundle_list_fname(ddir, 'igh'), len(jobs))
-    assert ha_repartition.read_task_list(ha_repartition.task_list_fname(ddir, 'igh')) == jobs
-    lddir, lmanifest = locus_manifest(outdir, 'igk')
-    for spec in ha_repartition.group_specs(lddir, lmanifest['groups'], 'igk'):
-        os.remove(spec['harep_out'])
-    _, light_jobs, _ = ha_repartition.prepare_all(lddir, lmanifest['groups'], 'igk', 4, multiproc_min_collapsed=2)
-    assert len(light_jobs) > 0 and all(j['n_procs'] == 1 for j in light_jobs)
+    assert bundles == ha_repartition.read_bundle_list(ha_repartition.bundle_list_fname(ddir, locus), len(jobs))
+    assert ha_repartition.read_task_list(ha_repartition.task_list_fname(ddir, locus)) == jobs
 
 
 def test_ha_confirm_skips_finished_candidates(tmp_path, ha_only_dir):
