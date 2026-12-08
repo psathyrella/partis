@@ -622,6 +622,10 @@ def test_merge_evidence_pvalue_matches_inline_reference():
     assert n_below_one > 0
 
 
+def _pair_mut_bin_reference(n_muts_a, n_muts_b):
+    return max(i for i, low in enumerate(prf.WEIGHTED_DESCENT_MUT_BIN_LOWS) if low * low <= n_muts_a * n_muts_b)
+
+
 def _scan_bin_full_pairs_reference(clusters_uid_muts, n_seqs, spill_f, sample_cap, max_cutoff, seed=1):
     # the scan as a loop over the pairs: one _PerUidPvalCache, one struct per pair under max_cutoff
     rng = random.Random(seed)
@@ -629,12 +633,16 @@ def _scan_bin_full_pairs_reference(clusters_uid_muts, n_seqs, spill_f, sample_ca
     freq_cache, obs_cache = {}, {}
     sample, n_seen, n_total = [], 0, 0
     cand_counts = [0] * len(prf.WEIGHTED_DESCENT_CAND)
+    mut_bin_hist = [[0] * (len(prf.WEIGHTED_DESCENT_CAND) + 1) for _ in prf.WEIGHTED_DESCENT_MUT_BIN_LOWS]
+    scanned_n_muts = []
     for cluster, uid_muts in clusters_uid_muts:
         members = list(cluster)
         n = len(members)
         order = sorted(range(n), key=lambda i: -len(uid_muts.get(members[i], {}) or {}))
         for u in members:
             freq_cache[u], obs_cache[u] = prf.uid_param_dir_freqs(u, uid_muts.get(u, {}), None, None, None)
+        if n >= 2:
+            scanned_n_muts += [len(uid_muts[u]) for u in members if uid_muts.get(u)]
         pairs_here = []
         for idx, i in enumerate(order):
             mi = uid_muts.get(members[i])
@@ -656,6 +664,7 @@ def _scan_bin_full_pairs_reference(clusters_uid_muts, n_seqs, spill_f, sample_ca
                 for k, cut in enumerate(prf.WEIGHTED_DESCENT_CAND):
                     if p < cut:
                         cand_counts[k] += 1
+                mut_bin_hist[_pair_mut_bin_reference(len(mi), len(mo))][sum(cut <= p for cut in prf.WEIGHTED_DESCENT_CAND)] += 1
                 if len(sample) < sample_cap:
                     sample.append(p)
                 else:
@@ -666,7 +675,7 @@ def _scan_bin_full_pairs_reference(clusters_uid_muts, n_seqs, spill_f, sample_ca
         spill_f.write(struct.pack(prf._PAIR_BLOCK_HEADER, len(pairs_here)))
         for i, o, p in pairs_here:
             spill_f.write(struct.pack(prf._PAIR_RECORD, i, o, p))
-    return (sample, cand_counts, n_total), cache
+    return (sample, cand_counts, n_total, mut_bin_hist, sum(scanned_n_muts) / float(len(scanned_n_muts))), cache
 
 
 def _random_descent_clusters(rng):
@@ -703,6 +712,7 @@ def test_scan_bin_full_pairs_matches_pair_loop(monkeypatch):
         ref_f = io.BytesIO()
         ref, cache = _scan_bin_full_pairs_reference(clusters, n_seqs, ref_f, sample_cap, max_cutoff)
         assert ref[2] > 300 and any(cache.use_curve.values()) and len(cache.use_curve) < len(cache.trunc_cost)  # both the dp and the curve
+        assert sum(any(row) for row in ref[3]) > 3 and sum(map(sum, ref[3])) == ref[2]
         n_spilled[max_cutoff] = (len(ref_f.getvalue()) - len(clusters) * struct.calcsize(prf._PAIR_BLOCK_HEADER)) // prf._PAIR_RECORD_SIZE
         for block_cells in (1, 13, 500, prf.SHARED_DESCENT_SCAN_BLOCK_CELLS):
             spill_f = io.BytesIO()
@@ -713,9 +723,10 @@ def test_scan_bin_full_pairs_matches_pair_loop(monkeypatch):
 
 def _split_by_pair_dict_reference(spill_f, members, uid_muts, alpha, n_seqs):
     # the second pass as a dict of every kept pair of the cluster, looked up for each centroid and unassigned member
+    # alpha: one cutoff, or a list of one per mutation bin
     n_pairs, = struct.unpack(prf._PAIR_BLOCK_HEADER, spill_f.read(struct.calcsize(prf._PAIR_BLOCK_HEADER)))
     if n_pairs == 0:  # no block to look up in, so the split scores the pairs itself
-        return prf.split_by_weighted_descent(members, uid_muts, None, None, None, n_seqs, alpha)
+        return prf.split_by_weighted_descent(members, uid_muts, None, None, None, n_seqs, max(alpha) if isinstance(alpha, list) else alpha)
     pair_pvals = {(i, o): p for i, o, p in struct.iter_unpack(prf._PAIR_RECORD, spill_f.read(prf._PAIR_RECORD_SIZE * n_pairs))}
     n = len(members)
     if n <= 1:
@@ -730,7 +741,8 @@ def _split_by_pair_dict_reference(spill_f, members, uid_muts, alpha, n_seqs):
         for o in order:
             if assigned[o] or not uid_muts.get(members[i]) or not uid_muts.get(members[o]):
                 continue
-            if pair_pvals.get((i, o), pair_pvals.get((o, i), 1.0)) < alpha:
+            cutoff = alpha[_pair_mut_bin_reference(len(uid_muts[members[i]]), len(uid_muts[members[o]]))] if isinstance(alpha, list) else alpha
+            if pair_pvals.get((i, o), pair_pvals.get((o, i), 1.0)) < cutoff:
                 sub.append(members[o])
                 assigned[o] = True
         clusters.append(sub)
@@ -753,11 +765,55 @@ def test_split_by_links_matches_pair_dict(monkeypatch):
             ref_f, new_f = io.BytesIO(spill(float('inf'))), io.BytesIO(spill(max_cutoff))
             for members, uid_muts in clusters:
                 ref = _split_by_pair_dict_reference(ref_f, members, uid_muts, alpha, n_seqs)
-                links = prf._read_pair_links(new_f, alpha, len(members), chunk=3)
+                links = prf._read_pair_links(new_f, np.full(len(prf.WEIGHTED_DESCENT_MUT_BIN_LOWS), alpha), _member_n_muts(members, uid_muts), chunk=3)
                 assert prf.split_by_weighted_descent(members, uid_muts, None, None, None, n_seqs, alpha, links=links) == ref
                 n_split += 1 < len(ref) < len(members)
             assert new_f.read() == b'' and ref_f.read() == b''
     assert n_split > 12
+
+
+def _member_n_muts(members, uid_muts):
+    return np.array([len(uid_muts.get(u) or {}) for u in members], dtype=np.int64)
+
+
+def test_split_by_links_takes_cutoff_of_pair_mut_bin(monkeypatch):
+    monkeypatch.setattr(prf, 'uid_param_dir_freqs', _random_uid_freqs)
+    clusters = _random_descent_clusters(random.Random(22))
+    n_seqs = sum(len(c) for c, _ in clusters)
+    spill_f = io.BytesIO()
+    prf._scan_bin_full_pairs(clusters, None, None, None, n_seqs, spill_f, max_cutoff=float('inf'))
+    rng = random.Random(24)
+    cutoffs = [rng.choice([1e-1, 1e-3, 1e-6, 1e-12]) for _ in prf.WEIGHTED_DESCENT_MUT_BIN_LOWS]
+    ref_f, new_f, one_f = [io.BytesIO(spill_f.getvalue()) for _ in range(3)]
+    n_split = n_other = 0
+    for members, uid_muts in clusters:
+        ref = _split_by_pair_dict_reference(ref_f, members, uid_muts, cutoffs, n_seqs)
+        links = prf._read_pair_links(new_f, np.array(cutoffs), _member_n_muts(members, uid_muts), chunk=3)
+        assert prf.split_by_weighted_descent(members, uid_muts, None, None, None, n_seqs, None, links=links) == ref
+        n_split += 1 < len(ref) < len(members)
+        n_other += ref != _split_by_pair_dict_reference(one_f, members, uid_muts, cutoffs[0], n_seqs)  # not the split of one cutoff
+    assert new_f.read() == b'' and n_split > 2 and n_other > 0
+
+
+def test_derive_mut_bin_cutoffs():
+    cand = sorted(prf.WEIGHTED_DESCENT_CAND)
+    lows = prf.WEIGHTED_DESCENT_MUT_BIN_LOWS
+    bin_alpha = cand[10]
+    def hist(rows):  # rows: {mutation bin: (pairs under every candidate, pairs under none)}
+        return [[rows.get(i, (0, 0))[0]] + [0] * (len(cand) - 1) + [rows.get(i, (0, 0))[1]] for i in range(len(lows))]
+
+    def loosest(n_pairs, n_under):
+        return max(c for c in cand if c <= prf.WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF and n_pairs * c <= prf.WEIGHTED_DESCENT_MUT_BIN_FDR * n_under)
+
+    rows = {0: (100, 10000), 1: (5, 1000000), 2: (0, 500), 3: (1, 0), 4: (100, 10000), 5: (100, 10000)}
+    cutoffs = prf.derive_mut_bin_cutoffs(bin_alpha, hist(rows), lows[5] + 0.5)  # bins 0 to 4 are under the mean
+    assert cutoffs[0] == cutoffs[4] == loosest(10100, 100) and cutoffs[1] == loosest(1000005, 5) < cutoffs[0]
+    assert cutoffs[2] == bin_alpha  # no pair under a candidate
+    assert cutoffs[3] == max(c for c in cand if c <= prf.WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF) > prf.WEIGHTED_DESCENT_MAX_CUTOFF
+    assert (cutoffs[5:] == bin_alpha).all() and len(cutoffs) == len(lows)
+    # a bin whose upper edge is the mean is not under it
+    assert prf.derive_mut_bin_cutoffs(bin_alpha, hist(rows), float(lows[5]))[4] == bin_alpha
+    assert (prf.derive_mut_bin_cutoffs(bin_alpha, hist({len(lows) - 1: (100, 0)}), 1e9) == bin_alpha).all()  # the last has no upper edge
 
 
 def test_tail_dps_match_tail_dp():

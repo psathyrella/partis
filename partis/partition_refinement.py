@@ -1169,6 +1169,11 @@ WEIGHTED_DESCENT_RATE_FLOOR = 1e-6
 WEIGHTED_DESCENT_CAND = [10 ** (-e / 2.0) for e in range(40, 1, -1)]  # log-spaced candidates, tightest first
 # loosest cutoff derive_bin_alpha can return: a candidate at or over the fit floor has no null count
 WEIGHTED_DESCENT_MAX_CUTOFF = max(c for c in WEIGHTED_DESCENT_CAND if -math.log10(c) > -math.log10(WEIGHTED_DESCENT_FIT_FLOOR))
+# low edges of the mutation bins of derive_mut_bin_cutoffs
+WEIGHTED_DESCENT_MUT_BIN_LOWS = [1, 2, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 113, 160]
+WEIGHTED_DESCENT_MUT_BIN_FDR = 0.05
+WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF = 1e-3  # loosest cutoff of a mutation bin
+_MUT_BIN_LOWS_SQUARED = np.array(WEIGHTED_DESCENT_MUT_BIN_LOWS, dtype=np.int64) ** 2
 
 
 def _fit_null_tail_se(sample, z=WEIGHTED_DESCENT_SE_Z, min_n=WEIGHTED_DESCENT_MIN_TAIL_N):
@@ -1223,6 +1228,28 @@ def derive_bin_alpha(sample, counts, n_total):
     return None, dict(diag, rule=None)
 
 
+def _pair_mut_bins(n_muts_a, n_muts_b):
+    """Mutation bin of each pair, by the geometric mean of its two mutation counts."""
+    return np.searchsorted(_MUT_BIN_LOWS_SQUARED, n_muts_a * n_muts_b, side='right') - 1
+
+
+def derive_mut_bin_cutoffs(bin_alpha, mut_bin_hist, mean_n_muts):
+    """Link cutoff per mutation bin. A bin wholly under <mean_n_muts> takes the loosest candidate at which its
+    pairs expected by chance are at most WEIGHTED_DESCENT_MUT_BIN_FDR of its pairs under the candidate.
+    Every other bin takes <bin_alpha>. mut_bin_hist: as _scan_bin_full_pairs returns it."""
+    cand = np.sort(WEIGHTED_DESCENT_CAND)
+    hist = np.array(mut_bin_hist, dtype=np.int64)
+    n_pairs, n_under = hist.sum(axis=1), np.cumsum(hist, axis=1)[:, :-1]  # pairs with p under each candidate
+    cutoffs = np.full(len(hist), bin_alpha, dtype=np.float64)
+    for ibin, upper in enumerate(WEIGHTED_DESCENT_MUT_BIN_LOWS[1:]):  # the last bin has no upper edge
+        if upper >= mean_n_muts:
+            break
+        passes = (cand <= WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF) & (n_under[ibin] > 0) & (n_pairs[ibin] * cand <= WEIGHTED_DESCENT_MUT_BIN_FDR * n_under[ibin])
+        if passes.any():
+            cutoffs[ibin] = cand[passes].max()
+    return cutoffs
+
+
 _PAIR_BLOCK_HEADER = '<I'  # n_pairs in this cluster's block
 _PAIR_RECORD = '<iif'  # (i, o): positions in that cluster's own member list; p: float32
 _PAIR_RECORD_SIZE = struct.calcsize(_PAIR_RECORD)
@@ -1248,18 +1275,20 @@ def _end_pair_block(spill_f, count_at, n_pairs):
         spill_f.seek(0, os.SEEK_END)
 
 
-def _read_pair_links(spill_f, alpha, n_members, chunk=SHARED_DESCENT_SCAN_BLOCK_CELLS):
-    """Read back one written block of a cluster of <n_members>. Returns (linked, bounds):
-    linked[bounds[i]:bounds[i + 1]] are the member-list positions in a record of p < alpha with position i."""
+def _read_pair_links(spill_f, mut_bin_cutoffs, n_muts, chunk=SHARED_DESCENT_SCAN_BLOCK_CELLS):
+    """Read back one written block of a cluster, <n_muts> the mutation count of each member. Returns (linked, bounds):
+    linked[bounds[i]:bounds[i + 1]] are the member-list positions in a record with position i and p under the
+    cutoff of the pair's mutation bin."""
     n_pairs, = struct.unpack(_PAIR_BLOCK_HEADER, spill_f.read(struct.calcsize(_PAIR_BLOCK_HEADER)))
     ends = [np.zeros(0, dtype=np.int64)] * 2
     for n_left in range(n_pairs, 0, -chunk):
         records = np.frombuffer(spill_f.read(_PAIR_RECORD_SIZE * min(chunk, n_left)), dtype=_PAIR_RECORDS)
-        records = records[records['p'].astype(np.float64) < alpha]  # as the float the record unpacks to
+        cutoffs = mut_bin_cutoffs[_pair_mut_bins(n_muts[records['i']], n_muts[records['o']])]
+        records = records[records['p'].astype(np.float64) < cutoffs]  # as the float the record unpacks to
         ends = [np.concatenate([e, records[key]]) for e, key in zip(ends, 'io')]
     src, dst = np.concatenate(ends), np.concatenate(ends[::-1])
     by_src = np.argsort(src, kind='stable')
-    return dst[by_src], np.searchsorted(src[by_src], np.arange(n_members + 1))
+    return dst[by_src], np.searchsorted(src[by_src], np.arange(len(n_muts) + 1))
 
 
 class _RandintStream(object):
@@ -1408,12 +1437,14 @@ def _cluster_pair_pvalues(wbs, block_cells):
 
 def _scan_bin_full_pairs(clusters_uid_muts, uid_part_antns, glfo, mute_freq_dir, n_seqs, spill_f,
                           counts=None, sample_cap=2000000, seed=1, block_cells=SHARED_DESCENT_SCAN_BLOCK_CELLS,
-                          max_cutoff=WEIGHTED_DESCENT_MAX_CUTOFF):
+                          max_cutoff=WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF):
     """Full within-cluster pairwise scan across every cluster in one bin. Every pair whose p,
     as the spill stores it, is under <max_cutoff> is appended to <spill_f> one cluster-block
     at a time, never held past its own cluster. Returns (sample, cand_counts, n_total) over
     the p < 1.0 pairs: sample is a reservoir sample of p for the null-tail fit; cand_counts is
-    the exact (unsampled) count of p below each WEIGHTED_DESCENT_CAND candidate.
+    the exact (unsampled) count of p below each WEIGHTED_DESCENT_CAND candidate. Then
+    mut_bin_hist[ibin][k], the pairs of a mutation bin with k candidates at or under p, and
+    mean_n_muts, the mean mutation count of the scanned seqs.
     Raises on a repeated uid."""
     uids = [u for cluster, _ in clusters_uid_muts for u in cluster]
     if len(set(uids)) != len(uids):  # a uid is scored within one cluster only
@@ -1422,7 +1453,8 @@ def _scan_bin_full_pairs(clusters_uid_muts, uid_part_antns, glfo, mute_freq_dir,
     sample, n_seen, n_total = np.empty(sample_cap), 0, 0
     cand = np.array(WEIGHTED_DESCENT_CAND)
     cand_order = np.argsort(cand)
-    cand_counts = np.zeros(len(cand), dtype=np.int64)
+    mut_bin_hist = np.zeros((len(WEIGHTED_DESCENT_MUT_BIN_LOWS), len(cand) + 1), dtype=np.int64)
+    n_scanned_seqs = n_scanned_muts = 0
     for cluster, uid_muts in clusters_uid_muts:
         members = list(cluster)
         n = len(members)
@@ -1434,6 +1466,9 @@ def _scan_bin_full_pairs(clusters_uid_muts, uid_part_antns, glfo, mute_freq_dir,
         scanned = [i for i in order if uid_muts.get(members[i])]  # no mutations is no pair
         wbs = [_weight_bins(uid_muts[members[i]], freqs[members[i]][0], n_seqs, WEIGHT_GRID_NATS, n_obs=freqs[members[i]][1])
                for i in scanned]
+        n_muts = np.array([len(uid_muts[members[i]]) for i in scanned], dtype=np.int64)
+        n_scanned_seqs += len(scanned)
+        n_scanned_muts += int(n_muts.sum())
         scanned = np.array(scanned, dtype=np.int64)
         n_here = n_spilled = 0
         for a, b, ps in _cluster_pair_pvalues(wbs, block_cells):
@@ -1444,7 +1479,8 @@ def _scan_bin_full_pairs(clusters_uid_muts, uid_part_antns, glfo, mute_freq_dir,
             n_spilled += len(records)
             n_here += len(ps)
             n_cand_under = np.searchsorted(cand[cand_order], ps, side='right')  # candidates at or under each p
-            cand_counts[cand_order] += np.cumsum(np.bincount(n_cand_under, minlength=len(cand) + 1)[:len(cand)])
+            in_hist = _pair_mut_bins(n_muts[a], n_muts[b]) * mut_bin_hist.shape[1] + n_cand_under
+            mut_bin_hist += np.bincount(in_hist, minlength=mut_bin_hist.size).reshape(mut_bin_hist.shape)
             n_fill = min(max(sample_cap - n_seen, 0), len(ps))
             sample[n_seen : n_seen + n_fill] = ps[:n_fill]
             n_seen += n_fill
@@ -1455,7 +1491,10 @@ def _scan_bin_full_pairs(clusters_uid_muts, uid_part_antns, glfo, mute_freq_dir,
             n_seen += len(ps) - n_fill
         n_total += n_here
         _end_pair_block(spill_f, count_at, n_spilled)
-    return sample[:min(n_seen, sample_cap)].tolist(), cand_counts.tolist(), n_total
+    cand_counts = np.empty(len(cand), dtype=np.int64)
+    cand_counts[cand_order] = np.cumsum(mut_bin_hist.sum(axis=0))[:len(cand)]
+    mean_n_muts = n_scanned_muts / float(n_scanned_seqs) if n_scanned_seqs > 0 else 0.0
+    return sample[:min(n_seen, sample_cap)].tolist(), cand_counts.tolist(), n_total, mut_bin_hist.tolist(), mean_n_muts
 
 
 def _weight_bins(muts, freqs, n_seqs, grid, n_obs):
@@ -1821,7 +1860,7 @@ def split_by_weighted_descent(cluster, uid_muts, uid_part_antns, glfo, mute_freq
     a uid's own mutation frequency can't be sourced from the parameter directory.
 
     links: optional (linked, bounds) from _read_pair_links, the pairs of this same <cluster>'s
-    member-list positions with p < alpha. When given, no p-value is computed."""
+    member-list positions to link. When given, no p-value is computed and <alpha> is not used."""
     members = list(cluster)
     n = len(members)
     if n <= 1:
@@ -1900,8 +1939,9 @@ def split_on_shared_descent(partition, uid_info, uid_sw_naives, uid_part_antns, 
     NO_GERMLINE_FREQ, not a smoothing floor.
 
     alpha: link threshold. None (default): fit one per-bin threshold from the pair
-    p-value null tail, no split at all for this bin if that fails. Pass an explicit
-    float to use one fixed threshold for every cluster instead."""
+    p-value null tail, no split at all for this bin if that fails; a pair then links
+    by the threshold of its mutation bin (derive_mut_bin_cutoffs). Pass an explicit
+    float to use one fixed threshold for every pair instead."""
     result = []
     n_resplit = n_skipped = n_input_seqs = 0
     param_dir_counts = {}
@@ -1923,12 +1963,12 @@ def split_on_shared_descent(partition, uid_info, uid_sw_naives, uid_part_antns, 
         scratch_dir = os.environ.get('SLURM_TMPDIR') or os.environ.get('TMPDIR') or '/tmp'
         spill_fd, spill_path = tempfile.mkstemp(prefix='refine-pairpvals-', dir=scratch_dir)
         with os.fdopen(spill_fd, 'wb') as spill_f:
-            sample, cand_counts, n_scanned = _scan_bin_full_pairs(
+            sample, cand_counts, n_scanned, mut_bin_hist, mean_n_muts = _scan_bin_full_pairs(
                 clusters_uid_muts, uid_part_antns, glfo, mute_freq_dir, n_seqs, spill_f,
                 counts=param_dir_counts)
         bin_alpha, fit_diag = derive_bin_alpha(sample, cand_counts, n_scanned)
-        if bin_alpha is not None and bin_alpha > WEIGHTED_DESCENT_MAX_CUTOFF:
-            raise Exception('shared-descent cutoff %g is over %g, the largest p the scan keeps' % (bin_alpha, WEIGHTED_DESCENT_MAX_CUTOFF))
+        if bin_alpha is not None and bin_alpha > WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF:
+            raise Exception('shared-descent cutoff %g is over %g, the largest p the scan keeps' % (bin_alpha, WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF))
         if fit_diag['fit_rate'] is None:
             print('  shared-descent null fit: FAILED (fewer than %d tail p-values in %d pairs scanned)' % (
                 WEIGHTED_DESCENT_MIN_TAIL_N, n_scanned), flush=True)
@@ -1941,6 +1981,10 @@ def split_on_shared_descent(partition, uid_info, uid_sw_naives, uid_part_antns, 
                       WEIGHTED_DESCENT_FDR_PRIMARY, WEIGHTED_DESCENT_FDR_RETRY, len(clusters_uid_muts)), flush=True)
         else:
             print('  shared-descent: cutoff %.4g derived via %s' % (bin_alpha, fit_diag['rule']), flush=True)
+            mut_bin_cutoffs = derive_mut_bin_cutoffs(bin_alpha, mut_bin_hist, mean_n_muts)
+            own = ['%d+ %.3g' % (low, cut) for low, cut in zip(WEIGHTED_DESCENT_MUT_BIN_LOWS, mut_bin_cutoffs) if cut != bin_alpha]
+            print('  shared-descent: mean %.1f mutations per seq, mutation bins with their own cutoff: %s' % (
+                mean_n_muts, ', '.join(own) if own else 'none'), flush=True)
 
     try:
         spill_r = open(spill_path, 'rb') if bin_alpha is not None and spill_path is not None else None
@@ -1949,7 +1993,10 @@ def split_on_shared_descent(partition, uid_info, uid_sw_naives, uid_part_antns, 
                 if bin_alpha is None:
                     result.append(cluster)  # no defensible cutoff for this bin: leave every cluster as-is
                     continue
-                links = _read_pair_links(spill_r, bin_alpha, len(cluster)) if spill_r is not None else None
+                links = None
+                if spill_r is not None:
+                    n_muts = np.array([len(uid_muts.get(u) or {}) for u in cluster], dtype=np.int64)
+                    links = _read_pair_links(spill_r, mut_bin_cutoffs, n_muts)
                 pieces = split_by_weighted_descent(
                     list(cluster), uid_muts, uid_part_antns, glfo, mute_freq_dir, n_seqs, bin_alpha,
                     counts=param_dir_counts, links=links)
