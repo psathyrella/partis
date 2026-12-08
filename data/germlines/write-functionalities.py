@@ -8,9 +8,10 @@ databases, and imgt has renamed some genes). For each gene, in order:
   - ogrdb (macaque only): exact sequence match to an OGRDB allele (ogrdb-download/macaque/get-functional.py); OGRDB's 'functional' is a boolean ("false if
       it is a pseudogene"), so we use F or P.
   - imgt-nearest: otherwise the label of the nearest IMGT GENE-DB entry of the same locus and region, if it's within --max-nearest-distance (mismatches
-      plus gap positions; bases of our gene that the imgt entry doesn't cover count as differences, but not vice versa). Ties take the best label. For a v gene, an in-frame stop codon before
-      the cysteine makes it P regardless.
+      plus gap positions; bases of our gene that the imgt entry doesn't cover count as differences, but not vice versa). Ties take the best label.
   - otherwise '' (unknown).
+Whatever the source, a v or j gene with an in-frame stop that no deletion removes (see glutils.get_genes_with_unremovable_stops()) is P, since no productive
+rearrangement can use it (e.g. alleles whose indel relative to their nearest imgt entry shifts j's frame after the conserved codon, issue #485).
 We don't otherwise judge genes here (see data/germlines/README.md and issue #421).
 
 Run from the partis main dir, e.g.:
@@ -66,11 +67,15 @@ def read_ogrdb(fname):
     return ogrdb
 
 # ----------------------------------------------------------------------------------------
-def has_stop_before_cysteine(seq, cpos):
-    return any(seq[i : i + 3] in utils.codon_table['stop'] for i in range(0, cpos, 3))
+def get_label(region, gene, seq, imgt_entries, imgt_by_seq, ogrdb, aligner, stop_genes, args):
+    """ return (functionality, source) for <gene>: the label from imgt/ogrdb, except that genes in <stop_genes> (see glutils.get_genes_with_unremovable_stops()) are P """
+    label, source = get_database_label(region, gene, seq, imgt_entries, imgt_by_seq, ogrdb, aligner, args)
+    if gene in stop_genes:
+        label, source = 'P', source + ':stop-codon'
+    return label, source
 
 # ----------------------------------------------------------------------------------------
-def get_label(glfo, region, gene, seq, imgt_entries, imgt_by_seq, ogrdb, aligner, args):
+def get_database_label(region, gene, seq, imgt_entries, imgt_by_seq, ogrdb, aligner, args):  # label from imgt/ogrdb, without looking at stop codons
     if seq in imgt_by_seq:
         names, labels = zip(*imgt_by_seq[seq])
         return best_label(labels), 'imgt-seq:%s' % '/'.join(names)
@@ -82,10 +87,7 @@ def get_label(glfo, region, gene, seq, imgt_entries, imgt_by_seq, ogrdb, aligner
         min_dist = min(d for d, _, _ in dists)
         if min_dist <= args.max_nearest_distance:
             nearest = [(n, l) for d, n, l in dists if d == min_dist]
-            label, source = best_label([l for _, l in nearest]), 'imgt-nearest:%s:%d' % ('/'.join(n for n, _ in nearest), min_dist)
-            if region == 'v' and has_stop_before_cysteine(seq, glfo['cyst-positions'][gene]):
-                label, source = 'P', source + ':stop-codon'
-            return label, source
+            return best_label([l for _, l in nearest]), 'imgt-nearest:%s:%d' % ('/'.join(n for n, _ in nearest), min_dist)
     return '', 'none'
 
 # ----------------------------------------------------------------------------------------
@@ -117,6 +119,7 @@ def main():
     rows = []
     for locus in args.loci:
         glfo = glutils.read_glfo(args.gldir, locus)
+        stop_genes = glutils.get_genes_with_unremovable_stops(glfo)
         for region in utils.getregions(locus):
             imgt_by_seq = defaultdict(list)
             for iname, ilabel, iseq in imgt[locus][region]:
@@ -125,7 +128,7 @@ def main():
             for gene, seq in glfo['seqs'][region].items():
                 if gene == glutils.dummy_d_genes.get(locus):
                     continue
-                label, source = get_label(glfo, region, gene, seq, imgt[locus][region], imgt_by_seq, ogrdb, aligner, args)
+                label, source = get_label(region, gene, seq, imgt[locus][region], imgt_by_seq, ogrdb, aligner, stop_genes, args)
                 rows.append({'gene' : gene, 'functionality' : label, 'source' : source, 'seq' : seq})
                 counts[(label if label != '' else 'unknown', source.split(':')[0])] += 1
             print('  %s%s %4d: %s' % (locus, region, sum(counts.values()), '  '.join('%s %s %d' % (l, s, n) for (l, s), n in sorted(counts.items()))))

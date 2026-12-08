@@ -951,6 +951,25 @@ def remove_genes_with_bad_codons(glfo, statuses=None, regions=None, debug=False)
     return bad_genes
 
 # ----------------------------------------------------------------------------------------
+def get_genes_with_unremovable_stops(glfo):
+    """ return OrderedDict {gene : [stop codon positions]} for v and j genes with a stop codon, in the frame of their conserved codon, that no deletion
+    removes: for v, one that starts before the cysteine (nothing deletes v's 5' end), and for j, one that starts at or after the tryp/phen (nothing deletes
+    j's 3' end). No productive rearrangement can use these genes.
+    NOTE doesn't catch a j stop before the conserved codon that's beyond the max j 5' deletion in from-scratch simulation (Recombinator.max_scratch_erosion()) """
+    stop_genes = OrderedDict()
+    for region, codon in utils.conserved_codons[glfo['locus']].items():
+        for gene, seq in glfo['seqs'][region].items():
+            cpos = glfo[codon + '-positions'][gene]
+            if region == 'v':  # from the start of v (in the cysteine's frame) up to the cysteine
+                istart, istop = cpos % 3, cpos
+            else:  # from the tryp/phen to the end of j (len - 2 so we only look at complete codons)
+                istart, istop = cpos, len(seq) - 2
+            stop_positions = [i for i in range(istart, istop, 3) if seq[i : i + 3] in utils.codon_table['stop']]
+            if len(stop_positions) > 0:
+                stop_genes[gene] = stop_positions
+    return stop_genes
+
+# ----------------------------------------------------------------------------------------
 functionality_headers = ['gene', 'functionality', 'source', 'seq']  # columns in <gldir>/functionalities.csv, as written by data/germlines/write-functionalities.py
 def read_functionalities(gldir, glfo):
     """ read functionalities ('F', 'ORF', 'P', or '' for unknown) from <gldir>/functionalities.csv, if it exists, and return {gene : functionality} for genes in <glfo>.
@@ -972,17 +991,23 @@ def read_functionalities(gldir, glfo):
     return functionalities
 
 # ----------------------------------------------------------------------------------------
-def remove_genes_unusable_for_simulation(glfo, gldir, only_genes=None, debug=False):
+def remove_genes_unusable_for_simulation(glfo, gldir, only_genes=None, allow_nonfunctional_scratch_seqs=False, debug=False):
     """ remove genes that simulation can't (or shouldn't) rearrange from scratch: those with a bad conserved codon (rearranging them either fails or
-    gets retried forever), and those with known functionality other than F (from <gldir>/functionalities.csv, if it exists). Genes in <only_genes> are
-    exempt from the functionality check, since the user asked for them explicitly. """
+    gets retried forever), those with an in-frame stop that no deletion removes (see get_genes_with_unremovable_stops(); every event that draws one fails
+    all its tries), and those with known functionality other than F (from <gldir>/functionalities.csv, if it exists). Genes in <only_genes> are
+    exempt from the functionality check, since the user asked for them explicitly. Genes with stops are kept if <allow_nonfunctional_scratch_seqs> is set,
+    since simulation then doesn't retry events with stops (and e.g. bin/test-germline-inference.py writes allele prevalence freqs for its own germline set). """
     bad_codon_genes = remove_genes_with_bad_codons(glfo)
+    stop_genes = {}
+    if not allow_nonfunctional_scratch_seqs:
+        stop_genes = get_genes_with_unremovable_stops(glfo)  # run after removing bad codon genes, so out of frame v genes are already gone
+        remove_genes(glfo, list(stop_genes))
     functionalities = read_functionalities(gldir, glfo)
     nonfunctional_genes = [g for g, f in functionalities.items() if f not in ['F', ''] and (only_genes is None or g not in only_genes) and g in glfo['seqs'][utils.get_region(g)]]
     remove_genes(glfo, nonfunctional_genes)
-    if len(bad_codon_genes) + len(nonfunctional_genes) > 0:
-        print('  not simulating %d gene%s with bad conserved codons%s and %d with functionality other than F%s' % (len(bad_codon_genes), utils.plural(len(bad_codon_genes)), (' (%s)' % utils.color_genes(list(bad_codon_genes))) if debug else '',
-                                                                                                                len(nonfunctional_genes), (' (%s)' % utils.color_genes(nonfunctional_genes)) if debug else ''))
+    removed_genes = [(bad_codon_genes, 'with bad conserved codons'), (stop_genes, 'with an in-frame stop that no deletion removes'), (nonfunctional_genes, 'with functionality other than F')]
+    if sum(len(g) for g, _ in removed_genes) > 0:
+        print('  not simulating %s' % ', '.join('%d gene%s %s%s' % (len(genes), utils.plural(len(genes)), desc, (' (%s)' % utils.color_genes(list(genes))) if debug and len(genes) > 0 else '') for genes, desc in removed_genes))
 
 # ----------------------------------------------------------------------------------------
 def remove_v_genes_with_bad_cysteines(glfo, debug=False):
@@ -1280,7 +1305,7 @@ def choose_some_alleles(region, genes_to_use, allelic_groups, n_alleles_per_gene
         #     print '  %s couldn\'t find any versions that have %d alleles, so trying again' % (utils.color('red', 'warning'), n_alleles)
         n_alleles = numpy.random.choice(list(range(1, n_max_alleles_per_gene + 1)), p=get_alleles_per_gene_weights(n_alleles_per_gene[region]))
         available_versions = [(pv, subv) for pv in allelic_groups[region] for subv in allelic_groups[region][pv] if len(allelic_groups[region][pv][subv]) >= n_alleles]
-    ichoice = numpy.random.randint(0, len(available_versions) - 1) if len(available_versions) > 1 else 0  # numpy.random.choice() can't handle list of tuples (and barfs if you give it only one thing to choose from)
+    ichoice = numpy.random.randint(0, len(available_versions)) if len(available_versions) > 1 else 0  # numpy.random.choice() can't handle list of tuples (and barfs if you give it only one thing to choose from)
     primary_version, sub_version = available_versions[ichoice]
     new_alleles = set(numpy.random.choice(list(allelic_groups[region][primary_version][sub_version]), size=n_alleles, replace=False))
     if debug:
@@ -1326,7 +1351,7 @@ def read_allele_prevalence_freqs(fname, debug=False):
 # ----------------------------------------------------------------------------------------
 def choose_allele_prevalence_freqs(glfo, allele_prevalence_freqs, region, min_allele_prevalence_freq, debug=False):
     n_alleles = len(glfo['seqs'][region])
-    prevalence_counts = numpy.random.randint(1, int(1. / min_allele_prevalence_freq), size=n_alleles)  # ensures that any two alleles have a prevalence ratio between <min_allele_prevalence_freq> and 1. NOTE it's inclusive
+    prevalence_counts = numpy.random.randint(1, int(1. / min_allele_prevalence_freq) + 1, size=n_alleles)  # ensures that any two alleles have a prevalence ratio between <min_allele_prevalence_freq> and 1. NOTE it's inclusive
     prevalence_freqs = [float(c) / sum(prevalence_counts) for c in prevalence_counts]
     allele_prevalence_freqs[region] = {g : f for g, f in zip(list(glfo['seqs'][region].keys()), prevalence_freqs)}
     assert utils.is_normed(allele_prevalence_freqs[region])

@@ -40,6 +40,8 @@ unknown), with where it came from and the sequence it applies to. It's written b
 the IMGT GENE-DB download in `imgt-download/genedb/` (`get-genedb.sh`; all F, ORF and P
 entries), then for macaque exact match to OGRDB's `functional` field
 (`ogrdb-download/macaque/get-functional.py`), then the nearest IMGT entry within 8 nt.
+Whatever the source, a V or J gene with an in-frame stop that no deletion removes (a V
+stop before the cysteine, or a J stop at or after the conserved codon) is labeled P (issue #485).
 partis uses it to keep non-F genes out of from-scratch simulation; annotation doesn't use it.
 NOTE `imgt-download/human/` is a different, smaller IMGT download (F+ORF+in-frame P).
 
