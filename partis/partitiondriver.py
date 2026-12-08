@@ -1469,7 +1469,7 @@ class PartitionDriver(object):
         # Returning False probably indicates something is wrong that may cause a later crash (but we're not quite worried enough to crash here)
         def add_hash_seq(line, hashid, naive_hash_ids):  # need to add it also to self.input_info and self.sw_info for self.combine_queries(). 
             subcluster_hash_seqs[hashid] = line['naive_seq']
-            masked_naive_seq = utils.mask_uncovered_positions(line['naive_seq'], line['seqs'])  # positions that no seq in the subcluster covers (e.g. padding) must not be scored as data in later rounds, otherwise genes whose hmms differ there (e.g. from junk-read mutation rates) get scored differently with no read evidence (every read has some v bases, so v is never entirely masked)
+            masked_naive_seq = utils.mask_uncovered_positions(line['naive_seq'], line['seqs'])  # positions that no seq in the subcluster covers (e.g. padding) must not be scored as data in later rounds, since genes whose hmms differ there would otherwise be scored differently with no read evidence. Only the input seqs are masked: 'naive_seq' (and reco info) keep the inferred naive seq
             uid_to_copy = line['unique_ids'][0]  # we copy from just this one, but then OR (more or less) info from the other ones
             swfo_to_copy = self.sw_info[uid_to_copy]
             swhfo = copy.deepcopy(swfo_to_copy)  # <swhfo> is the new sw info for <hashid>
