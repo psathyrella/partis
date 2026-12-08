@@ -8,6 +8,7 @@
 const std = @import("std");
 const ham_text = @import("text.zig");
 const Track = @import("track.zig").Track;
+const track_mod = @import("track.zig");
 
 /// A single sequence with its name, undigitized string, and digitized u8 slice.
 /// Corresponds to C++ `ham::Sequence`.
@@ -151,6 +152,10 @@ pub const Sequences = struct {
     seqs: std.ArrayListUnmanaged(Sequence),
     /// Length of each sequence (all must be equal).
     sequence_length: usize,
+    /// Per position, the number of seqs with each symbol (`n_count_cols`
+    /// per position, the ambiguous symbol last). Borrowed, see `setColumnCounts`.
+    col_counts: ?[]const u32 = null,
+    n_count_cols: usize = 0,
 
     pub fn init() Sequences {
         return Sequences{
@@ -183,7 +188,27 @@ pub const Sequences = struct {
         for (self.seqs.items) |*sq| {
             try result.addSeq(allocator, try sq.clone(allocator));
         }
+        result.col_counts = self.col_counts;
+        result.n_count_cols = self.n_count_cols;
         return result;
+    }
+
+    /// Count the symbols of each position. The counts live on `allocator`,
+    /// which must outlive every Sequences that borrows them.
+    pub fn setColumnCounts(self: *Sequences, allocator: std.mem.Allocator) !void {
+        if (self.seqs.items.len == 0) return;
+        const trk = self.seqs.items[0].track orelse return;
+        const w = trk.alphabetSize() + 1;
+        const counts = try allocator.alloc(u32, self.sequence_length * w);
+        @memset(counts, 0);
+        for (self.seqs.items) |*sq| {
+            for (sq.seqq, 0..) |sym, pos| {
+                const col: usize = if (sym == track_mod.AMBIGUOUS_INDEX) w - 1 else sym;
+                counts[pos * w + col] += 1;
+            }
+        }
+        self.col_counts = counts;
+        self.n_count_cols = w;
     }
 
     /// Add a sequence, taking ownership.

@@ -33,7 +33,7 @@
 ///   - fillTrellis_total_ns         — whole `fillTrellis` body
 ///   - fillTrellis_chunkScan_ns     — chunk-cache prefix-match for-loop
 ///   - fillTrellis_init_ns          — cache-miss path: create+clone+initWithSeqs+append
-///   - fillTrellis_tmpInit_ns       — cache-hit (trellis) path: tmptrell init
+///   - fillTrellis_tmpInit_ns       — cache-hit (trellis) path or fresh j fill: tmptrell init
 ///   - fillTrellis_viterbi_ns       — `trell_ptr.viterbi()` call
 ///   - fillTrellis_forward_ns       — `trell_ptr.forward()` call
 ///   - fillTrellis_traceback_ns     — `trell_ptr.traceback(...)` call
