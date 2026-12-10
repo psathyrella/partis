@@ -487,7 +487,7 @@ class Tester(object):
                     clist = cmd_str.split()
                     if slabel == 'scratch':
                         utils.remove_from_arglist(clist, '--parameter-dir', has_arg=True)
-                        clist.append('--rearrange-from-scratch')
+                        clist += ['--rearrange-from-scratch', '--scratch-short-read-fraction', '0.3']  # trim the reads of some families, so the subcluster annotation masking of uncovered positions gets exercised
                         utils.replace_in_arglist(clist, '--random-seed', '2')
                     clist += ['--%s' % self.astr('out'), self.simu_part_path(slabel)]
                     sub_cmds.append((slabel, ' '.join(clist)))

@@ -4865,6 +4865,10 @@ def re_pad_hmm_seqs(input_antn_list, input_glfo, sw_info, sw_glfo, debug=False):
         if debug:
             print_aligned_seqs(iatn)
         sw_ldists, sw_rdists = zip(*[get_pad_parameters(sw_info[iatn['unique_ids'][i]], sw_glfo) for i, u in enumerate(iatn['unique_ids'])])
+        if len(set(sw_ldists)) > 1 or len(set(sw_rdists)) > 1:  # sw padding parameters differ among the cluster's seqs (e.g. sw called J genes of different length after the conserved codon for seqs whose reads end inside J), so there's no one padding to re-pad to
+            print('    %s padding parameters differ among sw annotations for %s (left: %s  right: %s), so making multi-seq line from sw info' % (wrnstr(), ':'.join(iatn['unique_ids']), ' '.join(str(d) for d in sw_ldists), ' '.join(str(d) for d in sw_rdists)))
+            input_antn_list[ia] = synthesize_multi_seq_line_from_reco_info(iatn['unique_ids'], sw_info)
+            continue
         sw_ldist, sw_rdist = [get_single_entry(list(set(l))) for l in [sw_ldists, sw_rdists]]
         ia_ldist, ia_rdist = get_pad_parameters(iatn, input_glfo)  # they should all be the same, so can use 0 (?)
         leftpad, rightpad = sw_ldist - ia_ldist, sw_rdist - ia_rdist
