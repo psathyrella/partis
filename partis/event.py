@@ -43,7 +43,7 @@ class RecombinationEvent(object):
         self.h_corr_line = None  # HACK to allow passing heavy chain rearrangement info to the light chain rearrangement (to allow heavy/light correlations)
 
     # ----------------------------------------------------------------------------------------
-    def set_vdj_combo(self, vdj_combo_label, glfo, debug=False, mimic_data_read_length=False, h_corr_line=None):
+    def set_vdj_combo(self, vdj_combo_label, glfo, debug=False, use_effective_erosions=False, h_corr_line=None):
         """ Set the label which labels the gene/length choice (a tuple of strings) as well as it's constituent parts """
         self.vdj_combo_label = vdj_combo_label
         for region in utils.regions:
@@ -57,7 +57,7 @@ class RecombinationEvent(object):
         for erosion in utils.real_erosions:
             self.erosions[erosion] = int(vdj_combo_label[utils.index_keys[erosion + '_del']])
         for erosion in utils.effective_erosions:
-            if mimic_data_read_length:  # use v left and j right erosions from data?
+            if use_effective_erosions:  # use v left and j right erosions from data (--mimic-data-read-length) or from scratch rearrangement?
                 self.effective_erosions[erosion] = int(vdj_combo_label[utils.index_keys[erosion + '_del']])
             else:  # otherwise ignore data, and keep the entire v and j genes
                 self.effective_erosions[erosion] = 0

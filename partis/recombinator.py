@@ -640,6 +640,17 @@ class Recombinator(object):
             if itry > self.n_max_tries:
                 raise SimuGiveUpError('    %s too many tries (%d > %d) when trying to get scratch line so giving up (well, probably retrying from further up, i.e. with new/iterated seed)' % (utils.wrnstr(), itry, self.n_max_tries))
 
+        if self.args.scratch_short_read_fraction > 0 and numpy.random.uniform() < self.args.scratch_short_read_fraction:  # trim all reads in this event at the 5' end of V and 3' end of J (effective erosions), keeping the conserved codons. Removing bases outside the conserved codons doesn't change cdr3 length, frame, or stop codons, so we don't need to retry
+            cpos = utils.cdn_pos(self.glfo, 'v', tmpline['v_gene'])
+            if cpos // 3 >= 1:
+                tmpline['v_5p_del'] = int(numpy.random.randint(cpos // 6, cpos // 3 + 1))  # randint() upper bound is exclusive
+            n_after = len(utils.gseq(self.glfo, tmpline['j_gene'])) - (utils.cdn_pos(self.glfo, 'j', tmpline['j_gene']) + 3)  # bases in J to the right of the conserved codon (can't be negative, so no check needed as for v)
+            tmpline['j_3p_del'] = int(numpy.random.randint(0, n_after // 2 + 1))
+            tmpline['seqs'] = [s[tmpline['v_5p_del'] : len(s) - tmpline['j_3p_del']] for s in tmpline['seqs']]
+            tmpline['input_seqs'] = copy.deepcopy(tmpline['seqs'])
+            utils.remove_all_implicit_info(tmpline)  # re-add implicit info so it's consistent with the new effective erosions
+            utils.add_implicit_info(self.glfo, tmpline)
+
         # convert insertions back to lengths (hoo boy this shouldn't need to be done)
         for bound in utils.all_boundaries:
             tmpline[bound + '_insertion'] = len(tmpline[bound + '_insertion'])
@@ -668,7 +679,7 @@ class Recombinator(object):
 
             assert vdj_choice is not None  # shouldn't fall through to here
 
-        reco_event.set_vdj_combo(vdj_choice, self.glfo, debug=self.args.debug, mimic_data_read_length=self.args.mimic_data_read_length, h_corr_line=h_corr_line)
+        reco_event.set_vdj_combo(vdj_choice, self.glfo, debug=self.args.debug, use_effective_erosions=self.args.mimic_data_read_length or self.args.rearrange_from_scratch, h_corr_line=h_corr_line)  # scratch effective erosions are 0 unless --scratch-short-read-fraction is set
 
     # ----------------------------------------------------------------------------------------
     def erode(self, erosion, reco_event):
@@ -723,7 +734,7 @@ class Recombinator(object):
             reco_event.eroded_seqs[region] = reco_event.original_seqs[region]
         for erosion in utils.real_erosions:
             self.erode(erosion, reco_event)
-        if self.args.mimic_data_read_length:
+        if any(n > 0 for n in reco_event.effective_erosions.values()):  # only nonzero with --mimic-data-read-length or --scratch-short-read-fraction
             for erosion in utils.effective_erosions:
                 self.erode(erosion, reco_event)
 
