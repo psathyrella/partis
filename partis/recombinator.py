@@ -644,11 +644,11 @@ class Recombinator(object):
             cpos = utils.cdn_pos(self.glfo, 'v', tmpline['v_gene'])
             if cpos // 3 >= 1:
                 tmpline['v_5p_del'] = int(numpy.random.randint(cpos // 6, cpos // 3 + 1))  # randint() upper bound is exclusive
-            n_after = len(self.glfo['seqs']['j'][tmpline['j_gene']]) - (utils.cdn_pos(self.glfo, 'j', tmpline['j_gene']) + 3)  # bases in J to the right of the conserved codon
+            n_after = len(utils.gseq(self.glfo, tmpline['j_gene'])) - (utils.cdn_pos(self.glfo, 'j', tmpline['j_gene']) + 3)  # bases in J to the right of the conserved codon (can't be negative, so no check needed as for v)
             tmpline['j_3p_del'] = int(numpy.random.randint(0, n_after // 2 + 1))
-            tmpline['seqs'] = [s[tmpline['v_5p_del'] : len(s) - tmpline['j_3p_del']] for s in tmpline['seqs']]  # re-add implicit info so it's consistent with the new effective erosions
+            tmpline['seqs'] = [s[tmpline['v_5p_del'] : len(s) - tmpline['j_3p_del']] for s in tmpline['seqs']]
             tmpline['input_seqs'] = copy.deepcopy(tmpline['seqs'])
-            utils.remove_all_implicit_info(tmpline)
+            utils.remove_all_implicit_info(tmpline)  # re-add implicit info so it's consistent with the new effective erosions
             utils.add_implicit_info(self.glfo, tmpline)
 
         # convert insertions back to lengths (hoo boy this shouldn't need to be done)
