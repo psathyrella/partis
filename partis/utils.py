@@ -7649,6 +7649,8 @@ def read_vsearch_search_file(fname, userfields, seqdict, glfo, region, get_annot
                 'glbounds' : (int(line['tilo']) - 1, int(line['tihi'])),
             })
 
+    query_info = OrderedDict((q, query_info[q]) for q in sorted(query_info))  # multithreaded vsearch writes queries in a different order each run, and the fractional gene counts below are summed in this order, so without sorting they differ by float rounding between runs (which then changes the tie-breaking in allele removal)
+
     # then we throw out all the matches (genes) that have id/score lower than the best one
     failed_queries = list(set(seqdict) - set(query_info))
     for query in list(query_info):
