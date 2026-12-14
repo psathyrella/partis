@@ -641,14 +641,14 @@ class Recombinator(object):
                 raise SimuGiveUpError('    %s too many tries (%d > %d) when trying to get scratch line so giving up (well, probably retrying from further up, i.e. with new/iterated seed)' % (utils.wrnstr(), itry, self.n_max_tries))
 
         if self.args.scratch_short_read_fraction > 0 and numpy.random.uniform() < self.args.scratch_short_read_fraction:  # trim all reads in this event at the 5' end of V and 3' end of J (effective erosions), keeping the conserved codons. Removing bases outside the conserved codons doesn't change cdr3 length, frame, or stop codons, so we don't need to retry
+            # TODO in data, reads in a family have different lengths, so each read should get its own trims (also for --mimic-data-read-length). But v_5p_del and j_3p_del are one value per line, so this would need to happen after mutation (and before shm indels), writing each read's trims as N in its aligned seq (as multi-seq hmm annotations of data do, with v_5p_del and j_3p_del 0)
+            utils.remove_all_implicit_info(tmpline)
             cpos = utils.cdn_pos(self.glfo, 'v', tmpline['v_gene'])
-            if cpos // 3 >= 1:
-                tmpline['v_5p_del'] = int(numpy.random.randint(cpos // 6, cpos // 3 + 1))  # randint() upper bound is exclusive
-            n_after = len(utils.gseq(self.glfo, tmpline['j_gene'])) - (utils.cdn_pos(self.glfo, 'j', tmpline['j_gene']) + 3)  # bases in J to the right of the conserved codon (can't be negative, so no check needed as for v)
-            tmpline['j_3p_del'] = int(numpy.random.randint(0, n_after // 2 + 1))
+            tmpline['v_5p_del'] = int(numpy.random.randint(0, min(100, cpos) + 1))  # randint() upper bound is exclusive; can't reach the conserved cysteine
+            n_after = len(utils.gseq(self.glfo, tmpline['j_gene'])) - (utils.cdn_pos(self.glfo, 'j', tmpline['j_gene']) + 3)  # bases in J to the right of the conserved codon
+            tmpline['j_3p_del'] = int(numpy.random.randint(0, min(20, n_after) + 1))
             tmpline['seqs'] = [s[tmpline['v_5p_del'] : len(s) - tmpline['j_3p_del']] for s in tmpline['seqs']]
             tmpline['input_seqs'] = copy.deepcopy(tmpline['seqs'])
-            utils.remove_all_implicit_info(tmpline)  # re-add implicit info so it's consistent with the new effective erosions
             utils.add_implicit_info(self.glfo, tmpline)
 
         # convert insertions back to lengths (hoo boy this shouldn't need to be done)
