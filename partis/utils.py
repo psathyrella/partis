@@ -632,6 +632,9 @@ def ambig_frac(seq, aa=False):
     # ambig_seq = ''.join(filter(all_ambiguous_bases.__contains__, seq))
     # return float(len(ambig_seq)) / len(seq)
     return float(seq.count(ambig_base)) / len(seq)
+def mask_uncovered_positions(naive_seq, seqs):  # return <naive_seq> with ambig_base at each position where no seq in <seqs> has a real base (e.g. padding), so these positions aren't treated as data when <naive_seq> is used as an input seq
+    assert len(seqs) > 0 and all(len(s) == len(naive_seq) for s in seqs)
+    return ''.join(n if any(s[i] in nukes for s in seqs) else ambig_base for i, n in enumerate(naive_seq))
 
 # NOTE these fcns probably shouldn't exist -- what should really happen is we keep track of the regional/insertion boundaries for the aa seq as well... but that isn't really feasible, so for the moment we have this hack
 # ----------------------------------------------------------------------------------------
@@ -4862,6 +4865,10 @@ def re_pad_hmm_seqs(input_antn_list, input_glfo, sw_info, sw_glfo, debug=False):
         if debug:
             print_aligned_seqs(iatn)
         sw_ldists, sw_rdists = zip(*[get_pad_parameters(sw_info[iatn['unique_ids'][i]], sw_glfo) for i, u in enumerate(iatn['unique_ids'])])
+        if len(set(sw_ldists)) > 1 or len(set(sw_rdists)) > 1:  # sw padding parameters differ among the cluster's seqs (e.g. sw called J genes of different length after the conserved codon for seqs whose reads end inside J), so there's no one padding to re-pad to
+            print('    %s padding parameters differ among sw annotations for %s (left: %s  right: %s), so making multi-seq line from sw info' % (wrnstr(), ':'.join(iatn['unique_ids']), ' '.join(str(d) for d in sw_ldists), ' '.join(str(d) for d in sw_rdists)))
+            input_antn_list[ia] = synthesize_multi_seq_line_from_reco_info(iatn['unique_ids'], sw_info)
+            continue
         sw_ldist, sw_rdist = [get_single_entry(list(set(l))) for l in [sw_ldists, sw_rdists]]
         ia_ldist, ia_rdist = get_pad_parameters(iatn, input_glfo)  # they should all be the same, so can use 0 (?)
         leftpad, rightpad = sw_ldist - ia_ldist, sw_rdist - ia_rdist
@@ -7641,6 +7648,8 @@ def read_vsearch_search_file(fname, userfields, seqdict, glfo, region, get_annot
                 'qrbounds' : (int(line['qilo']) - 1, int(line['qihi'])),
                 'glbounds' : (int(line['tilo']) - 1, int(line['tihi'])),
             })
+
+    query_info = OrderedDict((q, query_info[q]) for q in sorted(query_info))  # multithreaded vsearch writes queries in a different order each run, and the fractional gene counts below are summed in this order, so without sorting they differ by float rounding between runs (which then changes the tie-breaking in allele removal)
 
     # then we throw out all the matches (genes) that have id/score lower than the best one
     failed_queries = list(set(seqdict) - set(query_info))
