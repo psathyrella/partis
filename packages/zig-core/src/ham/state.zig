@@ -221,6 +221,17 @@ pub const State = struct {
         if (seqs.nSeqs() == 1) {
             return self.emissionLogprob(seqs.get(0).seqq[pos]);
         }
+        if (seqs.col_counts) |cc| {
+            // count x logprob per symbol, the same product as the loop over seqs
+            const w = seqs.n_count_cols;
+            var logprob: f64 = 0.0;
+            for (cc[pos * w .. (pos + 1) * w], 0..) |c, col| {
+                if (c == 0) continue;
+                const ch: u8 = if (col == w - 1) track_mod.AMBIGUOUS_INDEX else @intCast(col);
+                logprob = mathutils.addWithMinusInfinities(logprob, @as(f64, @floatFromInt(c)) * self.emissionLogprob(ch));
+            }
+            return logprob;
+        }
         var logprob: f64 = 0.0;
         for (0..seqs.nSeqs()) |iseq| {
             const seq = seqs.get(iseq);
@@ -477,4 +488,45 @@ test "State: endTransitionLogprob absent returns -inf" {
     try state.parse(allocator, "mystate", null, null, null, trans, em_probs, &snames, &track);
 
     try std.testing.expect(std.math.isNegativeInf(state.endTransitionLogprob()));
+}
+
+test "State: emissionLogprobSeqs by symbol counts equals the loop over seqs" {
+    const allocator = std.testing.allocator;
+    const Sequence = @import("sequences.zig").Sequence;
+    const sym_list = [_][]const u8{ "A", "C", "G", "T" };
+    var track = try Track.initWithSymbols(allocator, "nucs", &sym_list, "N");
+    defer track.deinit(allocator);
+
+    var state = State.init();
+    defer state.deinit(allocator);
+
+    var trans = std.StringHashMap(f64).init(allocator);
+    defer trans.deinit();
+    try trans.put("end", 1.0);
+
+    // T has zero probability: -inf where a seq has it, skipped where none does
+    var em_probs = std.StringHashMap(f64).init(allocator);
+    defer em_probs.deinit();
+    try em_probs.put("A", 0.7);
+    try em_probs.put("C", 0.2);
+    try em_probs.put("G", 0.1);
+    try em_probs.put("T", 0.0);
+
+    const snames = [_][]const u8{};
+    try state.parse(allocator, "state0", "A", null, "N", trans, em_probs, &snames, &track);
+
+    var seqs = Sequences.init();
+    defer seqs.deinit(allocator);
+    const strs = [_][]const u8{ "ACGTN", "AAGCN", "ACGGA", "AGCCN" };
+    for (strs) |s| try seqs.addSeq(allocator, try Sequence.initFromString(allocator, &track, "s", s));
+
+    var by_loop: [strs[0].len]f64 = undefined;
+    for (&by_loop, 0..) |*v, pos| v.* = state.emissionLogprobSeqs(&seqs, pos);
+    try std.testing.expect(std.math.isNegativeInf(by_loop[3]));
+
+    try seqs.setColumnCounts(allocator);
+    defer allocator.free(seqs.col_counts.?);
+    for (by_loop, 0..) |v, pos| {
+        try std.testing.expectApproxEqRel(v, state.emissionLogprobSeqs(&seqs, pos), 1e-12);
+    }
 }

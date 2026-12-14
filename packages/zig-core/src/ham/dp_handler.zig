@@ -341,6 +341,7 @@ pub const DPHandler = struct {
             }
             seqs.seqs.appendAssumeCapacity(sq);
         }
+        if (seqs.seqs.items.len > 1) try seqs.setColumnCounts(allocator);
 
         // Build only_genes map: region → set of gene names
         var only_genes: std.AutoHashMapUnmanaged(Region, std.StringHashMapUnmanaged(void)) = .{};
@@ -410,6 +411,7 @@ pub const DPHandler = struct {
         }
 
         var result = try Result.init(parent, kbounds, self.args.locus);
+        const keep_d = kbounds.dmax - kbounds.dmin > 1;
 
         var best_score: f64 = mathutils.NEG_INF;
         var best_kset = KSet{ .v = 0, .d = 0 };
@@ -428,7 +430,7 @@ pub const DPHandler = struct {
                 } else {
                     const kset = KSet{ .v = k_v, .d = k_d };
                     perf_counters.bumpKSet();
-                    try self.runKSet(&seqs, kset, &only_genes, &best_scores, &total_scores, &best_genes);
+                    try self.runKSet(&seqs, kset, keep_d, &only_genes, &best_scores, &total_scores, &best_genes);
                     n_run += 1;
                     const total_kset = total_scores.get(kset) orelse mathutils.NEG_INF;
                     result.total_score = mathutils.addInLogSpace(total_kset, result.total_score);
@@ -626,6 +628,11 @@ pub const DPHandler = struct {
             errdefer sub.deinit(allocator);
             try result.addSeq(allocator, sub);
         }
+        if (seqs.col_counts) |cc| {
+            const w = seqs.n_count_cols;
+            result.col_counts = cc[start * w .. (start + length) * w];
+            result.n_count_cols = w;
+        }
         return result;
     }
 
@@ -689,7 +696,8 @@ pub const DPHandler = struct {
     /// `query_seqs` is borrowed; its lifetime must span the call. For the
     /// fresh path (no chunk-cache hit), the trellis is stored in
     /// `scratch_cachefo[gene]` and a clone of `query_seqs` is heap-allocated
-    /// to give the stored trellis a stable, long-lived borrow target.
+    /// to give the stored trellis a stable, long-lived borrow target. A fresh
+    /// fill is stored only if `keep`.
     /// `kset_alloc` is the per-kset arena. Used **only** for the chunk-cache
     /// temp trellis (its scoring buffers and traceback_table are reset at
     /// end-of-kset). Everything that lives across ksets — `scratch_cachefo`
@@ -704,6 +712,7 @@ pub const DPHandler = struct {
         query_seqs: *const Sequences,
         gene: []const u8,
         gc: *const PerGeneCache,
+        keep: bool,
     ) ![]const u8 {
         const allocator = self.scratchAllocator();
         perf_counters.bumpFillTrellis();
@@ -761,7 +770,7 @@ pub const DPHandler = struct {
         const model = try self.hmms.get(gene);
 
         var origin: []const u8 = "scratch";
-        const trell_ptr: *Trellis = if (cached_trellis == null) blk: {
+        const trell_ptr: *Trellis = if (cached_trellis == null and keep) blk: {
             // No cache: heap-allocate a TrellisEntry to give the stored trellis
             // a stable borrow target. Inline `query_seqs` lives at a fixed offset
             // from the entry's heap address, so `trellis.seqs = &entry.query_seqs`
@@ -781,7 +790,7 @@ pub const DPHandler = struct {
             perf_counters.addElapsed(&perf_counters.fillTrellis_init_ns, t_init);
             break :blk &entry.trellis;
         } else blk: {
-            // Have cache: temp trellis borrows from the caller's query_seqs
+            // Have cache, or a fill that is not kept: temp trellis borrows from the caller's query_seqs
             // (no clone — lifetime is just this call). Backed by the per-kset
             // arena (`kset_alloc`): scoring buffers + traceback_table are
             // reset at end-of-kset rather than accumulating across ksets in
@@ -794,7 +803,7 @@ pub const DPHandler = struct {
             const t_tmpInit = perf_counters.tick();
             tmptrell = try Trellis.initWithSeqs(kset_alloc, model, query_seqs, cached_trellis);
             perf_counters.addElapsed(&perf_counters.fillTrellis_tmpInit_ns, t_tmpInit);
-            origin = "chunk";
+            if (cached_trellis != null) origin = "chunk";
             break :blk &tmptrell.?;
         };
 
@@ -968,6 +977,7 @@ pub const DPHandler = struct {
         self: *DPHandler,
         seqs: *Sequences,
         kset: KSet,
+        keep_d: bool,
         only_genes: *std.AutoHashMapUnmanaged(Region, std.StringHashMapUnmanaged(void)),
         best_scores: *std.AutoHashMapUnmanaged(KSet, f64),
         total_scores: *std.AutoHashMapUnmanaged(KSet, f64),
@@ -1123,7 +1133,10 @@ pub const DPHandler = struct {
                     origin = "cached";
                     perf_counters.addElapsed(&perf_counters.cachedPath_ns, t_cached);
                 } else {
-                    origin = try self.fillTrellis(allocator, kset, &query_seqs, gene, &gc);
+                    // a later j query is no prefix of a kept one, short of repeats in the seqs, and
+                    // neither is a later d query when k_d has one value: do not keep those trellises
+                    const keep = region != .j and (region != .d or keep_d);
+                    origin = try self.fillTrellis(allocator, kset, &query_seqs, gene, &gc, keep);
                 }
 
                 const gene_score = gc.scores.by_kset.get(kset) orelse mathutils.NEG_INF;
@@ -1578,5 +1591,29 @@ test "DPHandler: findPartialCacheMatch indexes agree with linear scan" {
                 try std.testing.expectEqual(scanPartialCacheMatch(&gs, q), handler.findPartialCacheMatch(&gs, q));
             };
         }
+    }
+}
+
+test "DPHandler: getSubSeqs slices the column counts of its parent" {
+    const a = std.testing.allocator;
+    const Track = @import("track.zig").Track;
+    const sym_list = [_][]const u8{ "A", "C", "G", "T" };
+    var track = try Track.initWithSymbols(a, "nucs", &sym_list, "N");
+    defer track.deinit(a);
+
+    var seqs = Sequences.init();
+    defer seqs.deinit(a);
+    for ([_][]const u8{ "ACGTNACG", "AAGTNTCG", "ATGTACCA" }) |s| try seqs.addSeq(a, try Sequence.initFromString(a, &track, "s", s));
+    try seqs.setColumnCounts(a);
+    defer a.free(seqs.col_counts.?);
+
+    const kset = KSet{ .v = 3, .d = 2 };
+    for ([_]Region{ .v, .d, .j }) |region| {
+        var sub = try DPHandler.getSubSeqs(a, &seqs, kset, region);
+        defer sub.deinit(a);
+        const sliced = sub.col_counts.?;
+        try sub.setColumnCounts(a);
+        defer a.free(sub.col_counts.?);
+        try std.testing.expectEqualSlices(u32, sub.col_counts.?, sliced);
     }
 }
