@@ -194,10 +194,11 @@ pub const Sequences = struct {
     }
 
     /// Count the symbols of each position. The counts live on `allocator`,
-    /// which must outlive every Sequences that borrows them.
+    /// which must outlive every Sequences that borrows them. Fails on no
+    /// seqs or no track.
     pub fn setColumnCounts(self: *Sequences, allocator: std.mem.Allocator) !void {
-        if (self.seqs.items.len == 0) return;
-        const trk = self.seqs.items[0].track orelse return;
+        if (self.seqs.items.len == 0) return error.NoSequences;
+        const trk = self.seqs.items[0].track orelse return error.NoTrack;
         const w = trk.alphabetSize() + 1;
         const counts = try allocator.alloc(u32, self.sequence_length * w);
         @memset(counts, 0);
@@ -221,6 +222,9 @@ pub const Sequences = struct {
             return error.SequenceLengthMismatch;
         }
         try self.seqs.append(allocator, sq);
+        // borrowed counts no longer match the seqs
+        self.col_counts = null;
+        self.n_count_cols = 0;
     }
 
     /// Return a new Sequences with the union of self and otherseqs.
@@ -295,4 +299,24 @@ test "Sequences: addSeq and length check" {
     const result = seqs.addSeq(allocator, bad_seq);
     _ = result catch {};
     bad_seq.deinit(allocator);
+}
+
+test "Sequences: setColumnCounts fails on no seqs, addSeq drops the counts" {
+    const allocator = std.testing.allocator;
+    const sym_list = [_][]const u8{ "A", "C", "G", "T" };
+    var track = try Track.initWithSymbols(allocator, "nucs", &sym_list, "N");
+    defer track.deinit(allocator);
+
+    var seqs = Sequences.init();
+    defer seqs.deinit(allocator);
+    try std.testing.expectError(error.NoSequences, seqs.setColumnCounts(allocator));
+
+    try seqs.addSeq(allocator, try Sequence.initFromString(allocator, &track, "s1", "ACGT"));
+    try seqs.setColumnCounts(allocator);
+    const counts = seqs.col_counts.?;
+    defer allocator.free(counts);
+
+    try seqs.addSeq(allocator, try Sequence.initFromString(allocator, &track, "s2", "ACGA"));
+    try std.testing.expect(seqs.col_counts == null);
+    try std.testing.expectEqual(@as(usize, 0), seqs.n_count_cols);
 }

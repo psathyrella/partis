@@ -411,6 +411,7 @@ pub const DPHandler = struct {
         }
 
         var result = try Result.init(parent, kbounds, self.args.locus);
+        const keep_d = kbounds.dmax - kbounds.dmin > 1;
 
         var best_score: f64 = mathutils.NEG_INF;
         var best_kset = KSet{ .v = 0, .d = 0 };
@@ -429,7 +430,7 @@ pub const DPHandler = struct {
                 } else {
                     const kset = KSet{ .v = k_v, .d = k_d };
                     perf_counters.bumpKSet();
-                    try self.runKSet(&seqs, kset, &only_genes, &best_scores, &total_scores, &best_genes);
+                    try self.runKSet(&seqs, kset, keep_d, &only_genes, &best_scores, &total_scores, &best_genes);
                     n_run += 1;
                     const total_kset = total_scores.get(kset) orelse mathutils.NEG_INF;
                     result.total_score = mathutils.addInLogSpace(total_kset, result.total_score);
@@ -696,7 +697,7 @@ pub const DPHandler = struct {
     /// fresh path (no chunk-cache hit), the trellis is stored in
     /// `scratch_cachefo[gene]` and a clone of `query_seqs` is heap-allocated
     /// to give the stored trellis a stable, long-lived borrow target. A fresh
-    /// j fill is not stored.
+    /// fill is stored only if `keep`.
     /// `kset_alloc` is the per-kset arena. Used **only** for the chunk-cache
     /// temp trellis (its scoring buffers and traceback_table are reset at
     /// end-of-kset). Everything that lives across ksets — `scratch_cachefo`
@@ -711,6 +712,7 @@ pub const DPHandler = struct {
         query_seqs: *const Sequences,
         gene: []const u8,
         gc: *const PerGeneCache,
+        keep: bool,
     ) ![]const u8 {
         const allocator = self.scratchAllocator();
         perf_counters.bumpFillTrellis();
@@ -767,8 +769,6 @@ pub const DPHandler = struct {
         // would *add* a per-kset `hmms.get` call to that majority path.
         const model = try self.hmms.get(gene);
 
-        // a later j query is no prefix of a kept one, short of a repeating tail: do not keep j trellises
-        const keep = gc.scores.region != .j;
         var origin: []const u8 = "scratch";
         const trell_ptr: *Trellis = if (cached_trellis == null and keep) blk: {
             // No cache: heap-allocate a TrellisEntry to give the stored trellis
@@ -977,6 +977,7 @@ pub const DPHandler = struct {
         self: *DPHandler,
         seqs: *Sequences,
         kset: KSet,
+        keep_d: bool,
         only_genes: *std.AutoHashMapUnmanaged(Region, std.StringHashMapUnmanaged(void)),
         best_scores: *std.AutoHashMapUnmanaged(KSet, f64),
         total_scores: *std.AutoHashMapUnmanaged(KSet, f64),
@@ -1132,7 +1133,10 @@ pub const DPHandler = struct {
                     origin = "cached";
                     perf_counters.addElapsed(&perf_counters.cachedPath_ns, t_cached);
                 } else {
-                    origin = try self.fillTrellis(allocator, kset, &query_seqs, gene, &gc);
+                    // a later j query is no prefix of a kept one, short of repeats in the seqs, and
+                    // neither is a later d query when k_d has one value: do not keep those trellises
+                    const keep = region != .j and (region != .d or keep_d);
+                    origin = try self.fillTrellis(allocator, kset, &query_seqs, gene, &gc, keep);
                 }
 
                 const gene_score = gc.scores.by_kset.get(kset) orelse mathutils.NEG_INF;
