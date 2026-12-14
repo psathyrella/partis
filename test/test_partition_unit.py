@@ -814,6 +814,42 @@ def test_derive_mut_bin_cutoffs():
     # a bin whose upper edge is the mean is not under it
     assert prf.derive_mut_bin_cutoffs(bin_alpha, hist(rows), float(lows[5]))[4] == bin_alpha
     assert (prf.derive_mut_bin_cutoffs(bin_alpha, hist({len(lows) - 1: (100, 0)}), 1e9) == bin_alpha).all()  # the last has no upper edge
+    # pairs under a candidate, none within the fdr
+    k_max = max(k for k, c in enumerate(cand) if c <= prf.WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF)
+    no_pass = hist({})
+    no_pass[0][k_max], no_pass[0][-1] = 10, 10000
+    assert prf.derive_mut_bin_cutoffs(bin_alpha, no_pass, lows[5] + 0.5)[0] == bin_alpha
+
+
+def test_split_on_shared_descent_matches_pair_dict(monkeypatch, tmp_path):
+    # the scan, the cutoff per mutation bin and the link read, as split_on_shared_descent runs them
+    monkeypatch.setattr(prf, 'uid_param_dir_freqs', _random_uid_freqs)
+    alpha = prf.WEIGHTED_DESCENT_MAX_CUTOFF
+    monkeypatch.setattr(prf, 'derive_bin_alpha', lambda *args: (alpha, {'fit_rate': 1.0, 'fit_frac': 1.0, 'rule': 'test'}))
+    monkeypatch.setenv('TMPDIR', str(tmp_path))
+    monkeypatch.delenv('SLURM_TMPDIR', raising=False)
+    n_own = n_linked = 0
+    for seed in (21, 22, 23):
+        clusters = _random_descent_clusters(random.Random(seed))
+        all_muts = {u: m for _, uid_muts in clusters for u, m in uid_muts.items()}
+        monkeypatch.setattr(prf, 'mutations_with_base_rows', lambda seqs, naives: [all_muts[s] for s in seqs])  # a uid stands in for its seq
+        partition = [members for members, _ in clusters]
+        n_seqs = sum(len(c) for c in partition)
+        scanned = [(members, uid_muts) for members, uid_muts in clusters if len(members) > 1]
+        ref_f = io.BytesIO()
+        mut_bin_hist, mean_n_muts = prf._scan_bin_full_pairs(scanned, None, None, None, n_seqs, ref_f, max_cutoff=float('inf'))[3:]
+        cutoffs = list(prf.derive_mut_bin_cutoffs(alpha, mut_bin_hist, mean_n_muts))
+        ref_f.seek(0)
+        ref = [c for c in partition if len(c) < 2]
+        for members, uid_muts in scanned:
+            ref += _split_by_pair_dict_reference(ref_f, members, uid_muts, cutoffs, n_seqs)
+        assert prf.split_on_shared_descent(partition, {u: {'seq': u} for u in all_muts}, {u: '' for u in all_muts}, None, None, None, n_seqs) == ref
+        n_own += any(c != alpha for c in cutoffs)
+        n_linked += any(len(c) > 1 for c in ref) and len(ref) > len(partition)
+    assert n_own > 0 and n_linked > 0
+    with pytest.raises(Exception, match='more than once'):
+        prf.split_on_shared_descent([['a', 'b'], ['b', 'c']], {}, {}, None, None, None, 4)
+    assert os.listdir(str(tmp_path)) == []  # no spill file left, after a raise as well
 
 
 def test_tail_dps_match_tail_dp():
