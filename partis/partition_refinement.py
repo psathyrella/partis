@@ -1172,7 +1172,7 @@ WEIGHTED_DESCENT_MAX_CUTOFF = max(c for c in WEIGHTED_DESCENT_CAND if -math.log1
 # low edges of the mutation bins of derive_mut_bin_cutoffs
 WEIGHTED_DESCENT_MUT_BIN_LOWS = [1, 2, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 113, 160]
 WEIGHTED_DESCENT_MUT_BIN_FDR = 0.05
-WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF = 1e-3  # loosest cutoff of a mutation bin, and the largest p the scan keeps
+WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF = 1e-3  # loosest cutoff of a mutation bin; the scan keeps p under it
 _MUT_BIN_LOWS_SQUARED = np.array(WEIGHTED_DESCENT_MUT_BIN_LOWS, dtype=np.int64) ** 2
 
 
@@ -1234,8 +1234,9 @@ def _pair_mut_bins(n_muts_a, n_muts_b):
 
 
 def derive_mut_bin_cutoffs(bin_alpha, mut_bin_hist, mean_n_muts):
-    """Link cutoff per mutation bin. A bin wholly under <mean_n_muts> takes the loosest candidate at which its
-    pairs expected by chance are at most WEIGHTED_DESCENT_MUT_BIN_FDR of its pairs under the candidate.
+    """Link cutoff per mutation bin. A bin whose upper edge is under <mean_n_muts> takes the loosest candidate,
+    at most WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF, at which its pairs expected by chance are at most
+    WEIGHTED_DESCENT_MUT_BIN_FDR of its pairs under the candidate.
     A bin with no such candidate, and every other bin, takes <bin_alpha>.
     mut_bin_hist, mean_n_muts: as _scan_bin_full_pairs returns them."""
     cand = np.sort(WEIGHTED_DESCENT_CAND)
@@ -1443,10 +1444,10 @@ def _scan_bin_full_pairs(clusters_uid_muts, uid_part_antns, glfo, mute_freq_dir,
     """Full within-cluster pairwise scan across every cluster in one bin. Every pair whose p,
     as the spill stores it, is under <max_cutoff> is appended to <spill_f> one cluster-block
     at a time, never held past its own cluster. Returns (sample, cand_counts, n_total,
-    mut_bin_hist, mean_n_muts). Over the p < 1.0 pairs: sample is a reservoir sample of p for
-    the null-tail fit; cand_counts is the exact (unsampled) count of p below each
-    WEIGHTED_DESCENT_CAND candidate; mut_bin_hist[ibin][k] is the pairs of a mutation bin with
-    k candidates at or under p. mean_n_muts is the mean mutation count of the scanned seqs
+    mut_bin_hist, mean_n_muts). Over the p < 1.0 pairs: n_total is their count; sample is a
+    reservoir sample of p for the null-tail fit; cand_counts is the exact (unsampled) count of p
+    below each WEIGHTED_DESCENT_CAND candidate; mut_bin_hist[ibin][k] is the count of pairs of a
+    mutation bin with k candidates at or under p. mean_n_muts is the mean mutation count of the scanned seqs
     (mutated, in a cluster of 2 or more). Raises on a repeated uid."""
     uids = [u for cluster, _ in clusters_uid_muts for u in cluster]
     if len(set(uids)) != len(uids):  # a uid is scored within one cluster only
@@ -1971,7 +1972,7 @@ def split_on_shared_descent(partition, uid_info, uid_sw_naives, uid_part_antns, 
                     counts=param_dir_counts)
             bin_alpha, fit_diag = derive_bin_alpha(sample, cand_counts, n_scanned)
             if bin_alpha is not None and bin_alpha > WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF:
-                raise Exception('shared-descent cutoff %g is over %g, the largest p the scan keeps' % (bin_alpha, WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF))
+                raise Exception('shared-descent cutoff %g is over %g, the scan keeps only p under it' % (bin_alpha, WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF))
             if fit_diag['fit_rate'] is None:
                 print('  shared-descent null fit: FAILED (fewer than %d tail p-values in %d pairs scanned)' % (
                     WEIGHTED_DESCENT_MIN_TAIL_N, n_scanned), flush=True)
@@ -1989,8 +1990,7 @@ def split_on_shared_descent(partition, uid_info, uid_sw_naives, uid_part_antns, 
                 print('  shared-descent: mean %.1f mutations per scanned seq, mutation bins with their own cutoff: %s' % (
                     mean_n_muts, ', '.join(own) if own else 'none'), flush=True)
 
-        spill_r = open(spill_path, 'rb') if bin_alpha is not None and spill_path is not None else None
-        try:
+        with (open(spill_path, 'rb') if bin_alpha is not None and spill_path is not None else contextlib.nullcontext()) as spill_r:
             for cluster, uid_muts in clusters_uid_muts:
                 if bin_alpha is None:
                     result.append(cluster)  # no defensible cutoff for this bin: leave every cluster as-is
@@ -2005,9 +2005,6 @@ def split_on_shared_descent(partition, uid_info, uid_sw_naives, uid_part_antns, 
                 result.extend(pieces)
                 if len(pieces) > 1:
                     n_resplit += 1
-        finally:
-            if spill_r is not None:
-                spill_r.close()
     finally:
         if spill_path is not None:
             os.remove(spill_path)

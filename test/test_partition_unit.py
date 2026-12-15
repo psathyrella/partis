@@ -713,7 +713,7 @@ def test_scan_bin_full_pairs_matches_pair_loop(monkeypatch):
         ref, cache = _scan_bin_full_pairs_reference(clusters, n_seqs, ref_f, sample_cap, max_cutoff)
         assert ref[2] > 300 and any(cache.use_curve.values()) and len(cache.use_curve) < len(cache.trunc_cost)  # both the dp and the curve
         assert sum(any(row) for row in ref[3]) > 3 and sum(map(sum, ref[3])) == ref[2]
-        n_spilled[max_cutoff] = (len(ref_f.getvalue()) - len(clusters) * struct.calcsize(prf._PAIR_BLOCK_HEADER)) // prf._PAIR_RECORD_SIZE
+        n_spilled[max_cutoff] = (len(ref_f.getvalue()) - len(clusters) * prf._PAIR_BLOCK_HEADER_SIZE) // prf._PAIR_RECORD_SIZE
         for block_cells in (1, 13, 500, prf.SHARED_DESCENT_SCAN_BLOCK_CELLS):
             spill_f = io.BytesIO()
             assert prf._scan_bin_full_pairs(clusters, None, None, None, n_seqs, spill_f, sample_cap=sample_cap, block_cells=block_cells, max_cutoff=max_cutoff) == ref
@@ -724,7 +724,7 @@ def test_scan_bin_full_pairs_matches_pair_loop(monkeypatch):
 def _split_by_pair_dict_reference(spill_f, members, uid_muts, alpha, n_seqs):
     # the second pass as a dict of every kept pair of the cluster, looked up for each centroid and unassigned member
     # alpha: one cutoff, or a list of one per mutation bin
-    n_pairs, = struct.unpack(prf._PAIR_BLOCK_HEADER, spill_f.read(struct.calcsize(prf._PAIR_BLOCK_HEADER)))
+    n_pairs, = struct.unpack(prf._PAIR_BLOCK_HEADER, spill_f.read(prf._PAIR_BLOCK_HEADER_SIZE))
     if n_pairs == 0:  # no block to look up in, so the split scores the pairs itself
         return prf.split_by_weighted_descent(members, uid_muts, None, None, None, n_seqs, max(alpha) if isinstance(alpha, list) else alpha)
     pair_pvals = {(i, o): p for i, o, p in struct.iter_unpack(prf._PAIR_RECORD, spill_f.read(prf._PAIR_RECORD_SIZE * n_pairs))}
@@ -814,42 +814,64 @@ def test_derive_mut_bin_cutoffs():
     # a bin whose upper edge is the mean is not under it
     assert prf.derive_mut_bin_cutoffs(bin_alpha, hist(rows), float(lows[5]))[4] == bin_alpha
     assert (prf.derive_mut_bin_cutoffs(bin_alpha, hist({len(lows) - 1: (100, 0)}), 1e9) == bin_alpha).all()  # the last has no upper edge
-    # pairs under a candidate, none within the fdr
+    # pairs under the loosest allowed candidate only: under a candidate, none within the fdr
     k_max = max(k for k, c in enumerate(cand) if c <= prf.WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF)
     no_pass = hist({})
     no_pass[0][k_max], no_pass[0][-1] = 10, 10000
     assert prf.derive_mut_bin_cutoffs(bin_alpha, no_pass, lows[5] + 0.5)[0] == bin_alpha
 
 
-def test_split_on_shared_descent_matches_pair_dict(monkeypatch, tmp_path):
-    # the scan, the cutoff per mutation bin and the link read, as split_on_shared_descent runs them
+def _patch_split_on_shared_descent(monkeypatch, tmp_path, bin_alpha):
+    # a fixed group cutoff, tmp_path as the scratch dir
     monkeypatch.setattr(prf, 'uid_param_dir_freqs', _random_uid_freqs)
-    alpha = prf.WEIGHTED_DESCENT_MAX_CUTOFF
-    monkeypatch.setattr(prf, 'derive_bin_alpha', lambda *args: (alpha, {'fit_rate': 1.0, 'fit_frac': 1.0, 'rule': 'test'}))
+    monkeypatch.setattr(prf, 'derive_bin_alpha', lambda *args: (bin_alpha, {'fit_rate': 1.0, 'fit_frac': 1.0, 'rule': 'test'}))
     monkeypatch.setenv('TMPDIR', str(tmp_path))
     monkeypatch.delenv('SLURM_TMPDIR', raising=False)
-    n_own = n_linked = 0
+
+
+def _split_on_shared_descent_input(monkeypatch, seed):
+    # the clusters of a seed and the arguments of split_on_shared_descent for them; a uid stands in for its seq
+    clusters = _random_descent_clusters(random.Random(seed))
+    all_muts = {u: m for _, uid_muts in clusters for u, m in uid_muts.items()}
+    monkeypatch.setattr(prf, 'mutations_with_base_rows', lambda seqs, naives: [all_muts[s] for s in seqs])
+    partition = [members for members, _ in clusters]
+    return clusters, (partition, {u: {'seq': u} for u in all_muts}, {u: '' for u in all_muts}, None, None, None, sum(len(c) for c in partition))
+
+
+def test_split_on_shared_descent_matches_pair_dict(monkeypatch, tmp_path):
+    # split_on_shared_descent hands the scan's spill, cutoffs and mutation counts to the link read
+    bin_alpha = prf.WEIGHTED_DESCENT_MAX_CUTOFF
+    _patch_split_on_shared_descent(monkeypatch, tmp_path, bin_alpha)
+    n_own = n_split = n_other = 0
     for seed in (21, 22, 23):
-        clusters = _random_descent_clusters(random.Random(seed))
-        all_muts = {u: m for _, uid_muts in clusters for u, m in uid_muts.items()}
-        monkeypatch.setattr(prf, 'mutations_with_base_rows', lambda seqs, naives: [all_muts[s] for s in seqs])  # a uid stands in for its seq
-        partition = [members for members, _ in clusters]
-        n_seqs = sum(len(c) for c in partition)
+        clusters, split_args = _split_on_shared_descent_input(monkeypatch, seed)
+        partition, n_seqs = split_args[0], split_args[-1]
         scanned = [(members, uid_muts) for members, uid_muts in clusters if len(members) > 1]
         ref_f = io.BytesIO()
         mut_bin_hist, mean_n_muts = prf._scan_bin_full_pairs(scanned, None, None, None, n_seqs, ref_f, max_cutoff=float('inf'))[3:]
-        cutoffs = list(prf.derive_mut_bin_cutoffs(alpha, mut_bin_hist, mean_n_muts))
+        cutoffs = list(prf.derive_mut_bin_cutoffs(bin_alpha, mut_bin_hist, mean_n_muts))
         ref_f.seek(0)
+        one_f = io.BytesIO(ref_f.getvalue())
         ref = [c for c in partition if len(c) < 2]
         for members, uid_muts in scanned:
-            ref += _split_by_pair_dict_reference(ref_f, members, uid_muts, cutoffs, n_seqs)
-        assert prf.split_on_shared_descent(partition, {u: {'seq': u} for u in all_muts}, {u: '' for u in all_muts}, None, None, None, n_seqs) == ref
-        n_own += any(c != alpha for c in cutoffs)
-        n_linked += any(len(c) > 1 for c in ref) and len(ref) > len(partition)
-    assert n_own > 0 and n_linked > 0
-    with pytest.raises(Exception, match='more than once'):
+            pieces = _split_by_pair_dict_reference(ref_f, members, uid_muts, cutoffs, n_seqs)
+            ref += pieces
+            n_split += 1 < len(pieces) < len(members)
+            n_other += pieces != _split_by_pair_dict_reference(one_f, members, uid_muts, bin_alpha, n_seqs)  # not the split of the group cutoff
+        assert prf.split_on_shared_descent(*split_args) == ref
+        n_own += any(c != bin_alpha for c in cutoffs)
+    assert n_own > 0 and n_split > 0 and n_other > 0
+    assert os.listdir(str(tmp_path)) == []  # no spill file left
+
+
+def test_split_on_shared_descent_removes_spill_file_on_raise(monkeypatch, tmp_path):
+    _patch_split_on_shared_descent(monkeypatch, tmp_path, 1.0)  # a group cutoff over the bound of the scan
+    with pytest.raises(Exception, match='more than once'):  # from the scan
         prf.split_on_shared_descent([['a', 'b'], ['b', 'c']], {}, {}, None, None, None, 4)
-    assert os.listdir(str(tmp_path)) == []  # no spill file left, after a raise as well
+    assert os.listdir(str(tmp_path)) == []
+    with pytest.raises(Exception, match='is over'):  # from the cutoff guard
+        prf.split_on_shared_descent(*_split_on_shared_descent_input(monkeypatch, 21)[1])
+    assert os.listdir(str(tmp_path)) == []
 
 
 def test_tail_dps_match_tail_dp():
