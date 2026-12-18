@@ -6,9 +6,74 @@ import math
 from subprocess import check_call
 import time
 
+import numpy
+
 from . import utils
 from io import open
 import six
+
+# ----------------------------------------------------------------------------------------
+BLOCK_BYTES = 2 ** 25  # size cap of one block of seq comparisons
+
+# ----------------------------------------------------------------------------------------
+def matching_neighbors(seqs, threshold, skip_codes):
+    """ For equal length <seqs>, return for each one the indices of the seqs (itself included) that utils.hamming_fraction() puts within 1 - <threshold> of it. """
+    n_seqs, seq_len = len(seqs), len(seqs[0])
+    arr = numpy.frombuffer(''.join(seqs).encode('ascii'), dtype=numpy.uint8).reshape(n_seqs, seq_len)
+    ambig = numpy.isin(arr, skip_codes)
+    has_ambig = bool(ambig.any())
+    n_rows = max(1, BLOCK_BYTES // max(1, n_seqs * seq_len))
+    neighbors = []
+    for istart in range(0, n_seqs, n_rows):
+        istop = min(n_seqs, istart + n_rows)
+        differ = arr[istart:istop, None, :] != arr[None, :, :]
+        if has_ambig:  # a position that's ambiguous in either seq counts in neither the distance nor the length
+            valid = ~(ambig[istart:istop, None, :] | ambig[None, :, :])
+            distances = (differ & valid).sum(axis=2)
+            lengths = valid.sum(axis=2)
+        else:
+            distances = differ.sum(axis=2)
+            lengths = numpy.full(distances.shape, seq_len)
+        fractions = numpy.divide(distances, lengths, out=numpy.zeros(distances.shape), where=lengths > 0)
+        neighbors.extend(numpy.flatnonzero(row) for row in ~(fractions > 1. - threshold))
+    return neighbors
+
+# ----------------------------------------------------------------------------------------
+def connected_components(neighbors):
+    """ Return the connected components of <neighbors> as sorted lists of indices, in the order of their first index. """
+    seen = numpy.zeros(len(neighbors), dtype=bool)
+    components = []
+    for seed in range(len(neighbors)):
+        if seen[seed]:
+            continue
+        seen[seed] = True
+        members, stack = [], [seed]
+        while stack:
+            index = stack.pop()
+            members.append(index)
+            fresh = neighbors[index][~seen[neighbors[index]]]
+            seen[fresh] = True
+            stack.extend(fresh.tolist())
+        components.append(sorted(members))
+    return components
+
+# ----------------------------------------------------------------------------------------
+def passes_adding_members(members, neighbors):
+    """ Return the passes that build the component <members> from its first seq: each pass goes through the seqs not yet in the cluster, in order, and adds those with a neighbor in it. """
+    in_cluster = numpy.zeros(len(neighbors), dtype=bool)
+    in_cluster[members[0]] = True
+    passes, waiting = [[members[0]]], members[1:]
+    while waiting:
+        added, still_waiting = [], []
+        for index in waiting:
+            if in_cluster[neighbors[index]].any():
+                in_cluster[index] = True
+                added.append(index)
+            else:
+                still_waiting.append(index)
+        passes.append(added)
+        waiting = still_waiting
+    return passes
 
 # ----------------------------------------------------------------------------------------
 def vollmers(info, threshold, debug=False):
@@ -29,8 +94,6 @@ def vollmers(info, threshold, debug=False):
       - since the 90% is on d + insertions, also have to not merge if the d + insertions aren't the same length
     """
 
-    id_clusters = {}  # map from cluster id to list of query names
-
     def get_d_plus_insertions(uid):
         assert len(info[uid]['d_qr_seqs']) == 1
         return info[uid]['vd_insertion'] + info[uid]['d_qr_seqs'][0] + info[uid]['dj_insertion']
@@ -45,68 +108,41 @@ def vollmers(info, threshold, debug=False):
             raise Exception('ERROR bad cdr3 sequence %s %d' % (cdr3_seq, info[uid]['cdr3_length']))
         return cdr3_seq
 
-    def from_same_lineage(cluster_id, uid):
-        for clid in id_clusters[cluster_id]:  # loop over seqs already in the cluster (it only has to match one of 'em)
-            is_match = True
-            for key in ('cdr3_length', 'v_gene', 'j_gene'):  # same cdr3 length, v gene, and j gene
-                if info[clid][key] != info[uid][key]:
-                    is_match = False
-                    break
-            if not is_match:
-                continue
-            cl_seq = get_d_plus_insertions(clid)
-            u_seq = get_d_plus_insertions(uid)
-            if len(cl_seq) != len(u_seq):
-                continue
-            hamming_frac = utils.hamming_fraction(cl_seq, u_seq)
-            if hamming_frac > 1. - threshold:
-                continue
-
-            return True  # if we get to here, it's a match
-
-        return False
-
-    def check_unclustered_seqs():
-        """ loop through all unclustered sequences, adding them to the most recently created cluster """
-        uids_to_remove = []
-        for unique_id in unclustered_seqs:
-            assert unique_id not in id_clusters[last_cluster_id]  # not sure why I had the below, but I swear it's impossible. Remove this assertion when it fails to get triggered for a while
-            # if unique_id in id_clusters[last_cluster_id]:  # sequence is already in this cluster
-            #     continue
-            if from_same_lineage(last_cluster_id, unique_id):
-                if debug:
-                    print('     adding', unique_id)
-                id_clusters[last_cluster_id].append(unique_id)
-                uids_to_remove.append(unique_id)
-        for uid in uids_to_remove:
-            unclustered_seqs.remove(uid)
-
-    def add_cluster(clid):
-        if debug:
-            print('  starting cluster %d' % clid)
-        id_clusters[clid] = [unclustered_seqs[0],]
-        unclustered_seqs.remove(unclustered_seqs[0])
-        while True:
-            last_size = len(id_clusters[clid])
-            check_unclustered_seqs()
-            if last_size == len(id_clusters[clid]):  # stop when cluster stops growing
-                break
-            if debug:
-                print('    running again (%d --> %d)' % (last_size, len(id_clusters[clid])))
-
     # ----------------------------------------------------------------------------------------
     # the business
     start = time.time()
     if any(len(l['unique_ids']) > 1 for l in info.values()):
         raise Exception('all initial annotations in annotation clustering need to have length 1, but got: %s' % [l['unique_ids'] for l in info.values() if len(l['unique_ids'])>1])
     print('  vj-cdr3 clustering %d sequences with threshold %.3f' % (len(info), threshold))
-    unclustered_seqs = list(info.keys())
-    last_cluster_id = 0
-    while len(unclustered_seqs) > 0:
-        add_cluster(last_cluster_id)
-        last_cluster_id += 1
+    skip_codes = numpy.frombuffer(''.join(sorted(set(utils.all_ambiguous_bases + utils.gap_chars))).encode('ascii'), dtype=numpy.uint8)  # the chars that utils.hamming_fraction() skips
 
-    partition = [uids for uids in id_clusters.values()]  # convert to list of lists (no clid info)
+    uids = list(info.keys())
+    seqs = [get_d_plus_insertions(u) for u in uids]
+    classes = {}  # seqs that can end up together (same cdr3 length, v gene, j gene, and d + insertion length), as indices in <uids>
+    for index, uid in enumerate(uids):
+        classes.setdefault((info[uid]['cdr3_length'], info[uid]['v_gene'], info[uid]['j_gene'], len(seqs[index])), []).append(index)
+
+    clusters = []  # each cluster as the passes that build it (see passes_adding_members())
+    for indices in classes.values():
+        if len(indices) == 1:
+            clusters.append([indices])
+            continue
+        neighbors = matching_neighbors([seqs[i] for i in indices], threshold, skip_codes)
+        for members in connected_components(neighbors):
+            clusters.append([[indices[i] for i in added] for added in passes_adding_members(members, neighbors)])
+    clusters.sort(key=lambda passes: passes[0][0])  # each cluster starts from the first seq that isn't in an earlier one
+
+    if debug:
+        for clid, passes in enumerate(clusters):
+            print('  starting cluster %d' % clid)
+            size = 1
+            for added in passes[1:]:
+                for index in added:
+                    print('     adding', uids[index])
+                print('    running again (%d --> %d)' % (size, size + len(added)))
+                size += len(added)
+
+    partition = [[uids[i] for added in passes for i in added] for passes in clusters]
     print('  vjcdr3 time: %.1f' % (time.time() - start))
     return partition
 
