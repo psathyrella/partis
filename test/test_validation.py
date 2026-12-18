@@ -446,14 +446,21 @@ def test_ha_bundle_list_must_cover_task_list(tmp_path):
             ha_repartition.read_bundle_list(path, n_jobs)
 
 
-def test_ha_jobs_refuse_more_procs_than_cpus(tmp_path, monkeypatch):
+def test_ha_jobs_run_with_the_cpus_available(tmp_path, monkeypatch):
     from partis import utils
     monkeypatch.setattr(utils, 'n_available_cpus', lambda: 2)
-    job = {'cluster_id': 'c', 'infname': 'x.fa', 'outdir': str(tmp_path), 'n_seqs': 3, 'n_collapsed': 3, 'n_procs': 8}
-    with pytest.raises(Exception, match='need 8 procs but only 2 cpus'):
-        ha_repartition.run_jobs_in_process([job], argparse.Namespace(workdir=str(tmp_path)), None)
-    write_ha_results(ha_repartition.results_fname(str(tmp_path), 0), [{'cluster_id': 'c', 'partition': [['x', 'y', 'z']]}])  # a finished job needs no cpus
-    assert ha_repartition.run_jobs_in_process([job], argparse.Namespace(workdir=str(tmp_path)), None) == []
+    used = []
+    def driver(seqs, args, glfo, outfname, workdir, n_procs):
+        used.append(n_procs)
+        return argparse.Namespace(input_info={'x': None})
+    monkeypatch.setattr(ha_repartition, '_cluster_driver', driver)
+    monkeypatch.setattr(ha_repartition, 'cluster_seqs', lambda job, locus, inputs: [('x', 'ACGT')])
+    monkeypatch.setattr(ha_repartition, '_run_unless_no_sw_pass', lambda step, parter: False)
+    jobs = [{'cluster_id': cid, 'infname': 'x.fa', 'outdir': str(tmp_path), 'n_seqs': 1, 'n_collapsed': 1, 'n_procs': n_procs} for cid, n_procs in [('c', 8), ('d', 1)]]
+    args = argparse.Namespace(workdir=str(tmp_path), locus='igk')
+    assert len(ha_repartition.run_jobs_in_process(jobs, args, None)) == 2
+    assert used == [2, 1]
+    assert ha_repartition.run_jobs_in_process(jobs, args, None) == []  # both have a result line
 
 
 def test_ha_result_lines(tmp_path):

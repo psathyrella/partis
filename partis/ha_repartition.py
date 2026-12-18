@@ -502,9 +502,9 @@ def run_jobs_in_process(jobs, args, glfo, timing_csv=None, job_start=0):
     import csv as _csv
     from partis import utils
     todo = jobs_todo(jobs)
-    n_max = max([j['n_procs'] for j in todo] + [1])
-    if n_max > utils.n_available_cpus():
-        raise Exception('HA jobs need %d procs but only %d cpus are available' % (n_max, utils.n_available_cpus()))
+    n_max, n_cpus = max([j['n_procs'] for j in todo] + [1]), utils.n_available_cpus()
+    if n_max > n_cpus:
+        print('    %s HA jobs planned for %d procs run with the %d cpus available' % (utils.wrnstr(), n_max, n_cpus))
     base_workdir = args.workdir
     rows, inputs, out = [], {}, None
     for i, job in enumerate(todo):
@@ -512,7 +512,7 @@ def run_jobs_in_process(jobs, args, glfo, timing_csv=None, job_start=0):
         t0 = time.time()
         workdir = '%s/ha-work-%d-%s' % (base_workdir, i, uuid.uuid4().hex)  # unique, since tasks can share a --workdir
         outfname, rfname = '%s-partition.yaml' % workdir, results_fname(job['outdir'], job_start)
-        parter = _cluster_driver(seqs, args, glfo, outfname, workdir, job['n_procs'])
+        parter = _cluster_driver(seqs, args, glfo, outfname, workdir, min(job['n_procs'], n_cpus))
         if _run_unless_no_sw_pass(lambda: _run_sw_and_partition(parter), parter):
             parter.clean()
             partition = _load_best_partition(outfname)

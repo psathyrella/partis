@@ -43,7 +43,6 @@ HAMMING_PAIR_BLOCK = 100000  # naive pairs per hamming_frac_rows call, bounds it
 CROSS_PAIRS_BLOCK_ENTRIES = 10000000  # uid pairs per block of the shared-mutation product, and mutation entries per exact-count gather
 MERGE_NULL_DRAW_CHUNK = 10000  # null draws per batched naive distance computation
 SHARED_DESCENT_SCAN_BLOCK_CELLS = 2000000  # (uid, uid) cells per block of the shared-descent scan, and spill records per read
-RESERVOIR_DRAW_CHUNK = 1000000  # generator outputs per batch of reservoir draws
 
 N_BASE = 'N'
 N_BYTE = ord(N_BASE)
@@ -1233,6 +1232,15 @@ def _pair_mut_bins(n_muts_a, n_muts_b):
     return np.searchsorted(_MUT_BIN_LOWS_SQUARED, n_muts_a * n_muts_b, side='right') - 1
 
 
+def _all_pair_mut_bin_counts(n_muts):
+    """Count of every pair of one cluster per mutation bin. <n_muts>: the mutation count of each of its seqs."""
+    vals, n = np.unique(n_muts, return_counts=True)
+    i, j = np.triu_indices(len(vals))
+    counts = np.zeros(len(WEIGHTED_DESCENT_MUT_BIN_LOWS), dtype=np.int64)
+    np.add.at(counts, _pair_mut_bins(vals[i], vals[j]), np.where(i == j, n[i] * (n[i] - 1) // 2, n[i] * n[j]))
+    return counts
+
+
 def derive_mut_bin_cutoffs(bin_alpha, mut_bin_hist, mean_n_muts):
     """Link cutoff per mutation bin. A bin whose upper edge is under <mean_n_muts> takes the loosest candidate,
     at most WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF, at which its pairs expected by chance are at most
@@ -1292,59 +1300,6 @@ def _read_pair_links(spill_f, mut_bin_cutoffs, n_muts, chunk=SHARED_DESCENT_SCAN
     src, dst = np.concatenate(ends), np.concatenate(ends[::-1])
     by_src = np.argsort(src, kind='stable')
     return dst[by_src], np.searchsorted(src[by_src], np.arange(len(n_muts) + 1))
-
-
-class _RandintStream(object):
-    """random.Random(seed).randint(0, n) for runs of consecutive n, as arrays: the draws that
-    one randint call per n makes, from the same generator."""
-
-    def __init__(self, seed, chunk=RESERVOIR_DRAW_CHUNK):
-        state = random.Random(seed).getstate()[1]
-        self.bits = np.random.MT19937()
-        self.bits.state = {'bit_generator': 'MT19937', 'state': {'key': np.array(state[:-1], dtype=np.uint32), 'pos': state[-1]}}
-        self.chunk = chunk
-        self.unused = np.zeros(0, dtype=np.uint64)  # outputs drawn and not yet used
-
-    def _outputs(self, n_outputs):
-        if len(self.unused) < n_outputs:
-            self.unused = np.concatenate([self.unused, self.bits.random_raw(max(n_outputs - len(self.unused), self.chunk))])
-        outputs, self.unused = self.unused[:n_outputs], self.unused[n_outputs:]
-        return outputs
-
-    def draws(self, n_first, count):
-        """randint(0, n) for n = n_first, ..., n_first + count - 1."""
-        out, n_done = np.empty(count, dtype=np.int64), 0
-        while n_done < count:
-            below = n_first + n_done + 1  # randint(0, n) is a value below n + 1
-            n_bits = below.bit_length()  # bits per try, a try is redrawn until below
-            if n_bits > 62:
-                raise Exception('reservoir draw below %d needs more than 62 bits' % below)
-            n_words = 1 if n_bits <= 32 else 2
-            n_want = min(count - n_done, (1 << n_bits) - below)  # the draws with this many bits
-            n_got = 0
-            while n_got < n_want:
-                n_tries = min(int((n_want - n_got) * float(1 << n_bits) / (below + n_got)) + 16, self.chunk)
-                outputs = self._outputs(n_tries * n_words)
-                if n_words == 1:
-                    tries = outputs >> np.uint64(32 - n_bits)
-                else:  # low word first, the bits dropped from the high one
-                    tries = outputs[0::2] | ((outputs[1::2] >> np.uint64(64 - n_bits)) << np.uint64(32))
-                tries = tries.astype(np.int64)
-                # a try is kept if below the bound of its draw, which goes up by one per try kept before it
-                kept = tries < below + n_got
-                while True:
-                    more = tries < below + n_got + (np.cumsum(kept) - kept)
-                    if more.sum() == kept.sum():
-                        break
-                    kept = more
-                i_kept = np.flatnonzero(kept)
-                if len(i_kept) > n_want - n_got:  # the tries past the last draw go back
-                    i_kept = i_kept[:n_want - n_got]
-                    self.unused = np.concatenate([outputs[(i_kept[-1] + 1) * n_words:], self.unused])
-                out[n_done + n_got : n_done + n_got + len(i_kept)] = tries[i_kept]
-                n_got += len(i_kept)
-            n_done += n_want
-        return out
 
 
 def _shared_descent_matrices(wbs):
@@ -1446,17 +1401,19 @@ def _scan_bin_full_pairs(clusters_uid_muts, uid_part_antns, glfo, mute_freq_dir,
     at a time, never held past its own cluster. Returns (sample, cand_counts, n_total,
     mut_bin_hist, mean_n_muts). Over the p < 1.0 pairs: n_total is their count; sample is a
     reservoir sample of p for the null-tail fit; cand_counts is the exact (unsampled) count of p
-    below each WEIGHTED_DESCENT_CAND candidate; mut_bin_hist[ibin][k] is the count of pairs of a
-    mutation bin with k candidates at or under p. mean_n_muts is the mean mutation count of the scanned seqs
+    below each WEIGHTED_DESCENT_CAND candidate. mut_bin_hist[ibin][k] is the count of pairs of a
+    mutation bin with k candidates at or under p, over every pair of two scanned seqs of one cluster
+    (p is 1.0 for a pair with no p < 1.0). mean_n_muts is the mean mutation count of the scanned seqs
     (mutated, in a cluster of 2 or more). Raises on a repeated uid."""
     uids = [u for cluster, _ in clusters_uid_muts for u in cluster]
     if len(set(uids)) != len(uids):  # a uid is scored within one cluster only
         raise Exception('%d uids are in the shared-descent split input more than once' % (len(uids) - len(set(uids))))
-    randints = _RandintStream(seed)
+    rng = np.random.default_rng(seed)
     sample, n_seen, n_total = np.empty(sample_cap), 0, 0
     cand = np.array(WEIGHTED_DESCENT_CAND)
     cand_order = np.argsort(cand)
     mut_bin_hist = np.zeros((len(WEIGHTED_DESCENT_MUT_BIN_LOWS), len(cand) + 1), dtype=np.int64)
+    n_all_pairs = np.zeros(len(mut_bin_hist), dtype=np.int64)
     n_scanned_seqs = n_scanned_muts = 0
     for cluster, uid_muts in clusters_uid_muts:
         members = list(cluster)
@@ -1472,6 +1429,7 @@ def _scan_bin_full_pairs(clusters_uid_muts, uid_part_antns, glfo, mute_freq_dir,
         n_muts = np.array([len(uid_muts[members[i]]) for i in scanned], dtype=np.int64)
         n_scanned_seqs += len(scanned)
         n_scanned_muts += int(n_muts.sum())
+        n_all_pairs += _all_pair_mut_bin_counts(n_muts)
         scanned = np.array(scanned, dtype=np.int64)
         n_here = n_spilled = 0
         for a, b, ps in _cluster_pair_pvalues(wbs, block_cells):
@@ -1487,7 +1445,7 @@ def _scan_bin_full_pairs(clusters_uid_muts, uid_part_antns, glfo, mute_freq_dir,
             n_fill = min(max(sample_cap - n_seen, 0), len(ps))
             sample[n_seen : n_seen + n_fill] = ps[:n_fill]
             n_seen += n_fill
-            slots = randints.draws(n_seen, len(ps) - n_fill)  # past the cap, each p replaces a random earlier one
+            slots = rng.integers(0, np.arange(n_seen, n_seen + len(ps) - n_fill), endpoint=True)  # past the cap, each p replaces a random earlier one
             in_sample = slots < sample_cap
             slots, i_last = np.unique(slots[in_sample][::-1], return_index=True)  # the last p drawn for a slot stays
             sample[slots] = ps[n_fill:][in_sample][::-1][i_last]
@@ -1496,6 +1454,7 @@ def _scan_bin_full_pairs(clusters_uid_muts, uid_part_antns, glfo, mute_freq_dir,
         _end_pair_block(spill_f, count_at, n_spilled)
     cand_counts = np.empty(len(cand), dtype=np.int64)
     cand_counts[cand_order] = np.cumsum(mut_bin_hist.sum(axis=0))[:len(cand)]
+    mut_bin_hist[:, -1] += n_all_pairs - mut_bin_hist.sum(axis=1)  # the pairs with no p < 1.0
     mean_n_muts = n_scanned_muts / float(n_scanned_seqs) if n_scanned_seqs > 0 else 0.0
     return sample[:min(n_seen, sample_cap)].tolist(), cand_counts.tolist(), n_total, mut_bin_hist.tolist(), mean_n_muts
 
