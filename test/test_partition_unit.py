@@ -630,7 +630,7 @@ def _scan_bin_full_pairs_reference(clusters_uid_muts, n_seqs, spill_f, max_cutof
     # the scan as a loop over the pairs: one _PerUidPvalCache, one struct per pair under max_cutoff
     cache = prf._PerUidPvalCache(n_seqs, prf.WEIGHT_GRID_NATS)
     freq_cache, obs_cache = {}, {}
-    ps, n_total = [], 0
+    all_ps, n_total = [], 0
     cand_counts = [0] * len(prf.WEIGHTED_DESCENT_CAND)
     mut_bin_hist = [[0] * (len(prf.WEIGHTED_DESCENT_CAND) + 1) for _ in prf.WEIGHTED_DESCENT_MUT_BIN_LOWS]
     scanned_n_muts = []
@@ -665,11 +665,11 @@ def _scan_bin_full_pairs_reference(clusters_uid_muts, n_seqs, spill_f, max_cutof
                     if p < cut:
                         cand_counts[k] += 1
                 mut_bin_hist[_pair_mut_bin_reference(len(mi), len(mo))][sum(cut <= p for cut in prf.WEIGHTED_DESCENT_CAND)] += 1
-                ps.append(p)
+                all_ps.append(p)
         spill_f.write(struct.pack(prf._PAIR_BLOCK_HEADER, len(pairs_here)))
         for i, o, p in pairs_here:
             spill_f.write(struct.pack(prf._PAIR_RECORD, i, o, p))
-    return (ps, cand_counts, n_total, mut_bin_hist, sum(scanned_n_muts) / float(len(scanned_n_muts))), cache
+    return (all_ps, cand_counts, n_total, mut_bin_hist, sum(scanned_n_muts) / float(len(scanned_n_muts))), cache
 
 
 def _random_descent_clusters(rng):
@@ -717,7 +717,11 @@ def test_scan_bin_full_pairs_matches_pair_loop(monkeypatch):
                 assert out[0] == ref[0]
             else:  # a sample of the cap's size, drawn from the p of the pairs
                 assert len(out[0]) == sample_cap and set(out[0]) <= set(ref[0])
+                assert out[0] != ref[0][:sample_cap]  # a p past the cap took a slot
             assert spill_f.getvalue() == ref_f.getvalue()
+        if sample_cap < ref[2]:  # the seed fixes the sample
+            sample_of = lambda seed: prf._scan_bin_full_pairs(clusters, None, None, None, n_seqs, io.BytesIO(), sample_cap=sample_cap, max_cutoff=max_cutoff, seed=seed)[0]
+            assert sample_of(1) == out[0] != sample_of(2)
     assert 0 < n_spilled[prf.WEIGHTED_DESCENT_MAX_CUTOFF] < n_spilled[1e-1] < n_spilled[float('inf')] == ref[2]
 
 

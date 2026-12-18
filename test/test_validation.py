@@ -446,10 +446,10 @@ def test_ha_bundle_list_must_cover_task_list(tmp_path):
             ha_repartition.read_bundle_list(path, n_jobs)
 
 
-def test_ha_jobs_run_with_the_cpus_available(tmp_path, monkeypatch):
+def test_ha_jobs_run_with_the_cpus_available(tmp_path, monkeypatch, capsys):
     from partis import utils
     monkeypatch.setattr(utils, 'n_available_cpus', lambda: 2)
-    used = []
+    used = []  # stubs below: no sw or hmm runs, only the process count the driver gets is read
     def driver(seqs, args, glfo, outfname, workdir, n_procs):
         used.append(n_procs)
         return argparse.Namespace(input_info={'x': None})
@@ -458,8 +458,12 @@ def test_ha_jobs_run_with_the_cpus_available(tmp_path, monkeypatch):
     monkeypatch.setattr(ha_repartition, '_run_unless_no_sw_pass', lambda step, parter: False)
     jobs = [{'cluster_id': cid, 'infname': 'x.fa', 'outdir': str(tmp_path), 'n_seqs': 1, 'n_collapsed': 1, 'n_procs': n_procs} for cid, n_procs in [('c', 8), ('d', 1)]]
     args = argparse.Namespace(workdir=str(tmp_path), locus='igk')
-    assert len(ha_repartition.run_jobs_in_process(jobs, args, None)) == 2
+    timing_csv = str(tmp_path / 'timing.csv')
+    assert [row[3] for row in ha_repartition.run_jobs_in_process(jobs, args, None, timing_csv=timing_csv)] == [2, 1]
     assert used == [2, 1]
+    with open(timing_csv) as tfile:
+        assert [line.strip().split(',')[-1] for line in tfile] == ['n_procs', '2', '1']
+    assert capsys.readouterr().out.count('planned for 8 procs, running with the 2 cpus available') == 1
     assert ha_repartition.run_jobs_in_process(jobs, args, None) == []  # both have a result line
 
 

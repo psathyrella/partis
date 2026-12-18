@@ -2088,10 +2088,11 @@ def run_all_loci(args, ig_or_tr='ig'):
                 ha_cmdfos.setdefault(n_bundle_procs, []).append({'cmd_str' : cmd, 'outfname' : done_marker, 'workdir' : '%s/ha-repartition-bundle-work-%d' % (disjoint_dir, start)})
             for n_bundle_procs in sorted(ha_cmdfos, reverse=True):  # multi-proc bundles first
                 tier_concurrency = max(1, ha_concurrency // n_bundle_procs)
+                n_run_procs = min(n_bundle_procs, utils.n_available_cpus())  # a bundle runs with the cpus available
                 if args.dry_run:
-                    print('    --dry-run: would run %d HA bundles at %d procs (%d concurrent)' % (len(ha_cmdfos[n_bundle_procs]), n_bundle_procs, tier_concurrency))
+                    print('    --dry-run: would run %d HA bundles at %d procs (%d concurrent)' % (len(ha_cmdfos[n_bundle_procs]), n_run_procs, tier_concurrency))
                 else:
-                    print('    running %d HA bundles at %d procs (%d concurrent, %d cluster jobs to do in all):' % (len(ha_cmdfos[n_bundle_procs]), n_bundle_procs, tier_concurrency, n_todo), end=' ')
+                    print('    running %d HA bundles at %d procs (%d concurrent, %d cluster jobs to do in all):' % (len(ha_cmdfos[n_bundle_procs]), n_run_procs, tier_concurrency, n_todo), end=' ')
                     utils.run_cmds(ha_cmdfos[n_bundle_procs], n_max_procs=tier_concurrency, debug='write', progress=True)
             if not args.dry_run:
                 for ginfo, harep_out_rel in assemble_ha_groups(args, disjoint_dir, ltmp, harep_specs, ha_concurrency):

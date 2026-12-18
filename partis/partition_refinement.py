@@ -1233,7 +1233,7 @@ def _pair_mut_bins(n_muts_a, n_muts_b):
 
 
 def _all_pair_mut_bin_counts(n_muts):
-    """Count of every pair of one cluster per mutation bin. <n_muts>: the mutation count of each of its seqs."""
+    """Count of every pair of one cluster per mutation bin. <n_muts>: the mutation count of each of its scanned seqs."""
     vals, n = np.unique(n_muts, return_counts=True)
     i, j = np.triu_indices(len(vals))
     counts = np.zeros(len(WEIGHTED_DESCENT_MUT_BIN_LOWS), dtype=np.int64)
@@ -1402,8 +1402,8 @@ def _scan_bin_full_pairs(clusters_uid_muts, uid_part_antns, glfo, mute_freq_dir,
     mut_bin_hist, mean_n_muts). Over the p < 1.0 pairs: n_total is their count; sample is a
     reservoir sample of p for the null-tail fit; cand_counts is the exact (unsampled) count of p
     below each WEIGHTED_DESCENT_CAND candidate. mut_bin_hist[ibin][k] is the count of pairs of a
-    mutation bin with k candidates at or under p, over every pair of two scanned seqs of one cluster
-    (p is 1.0 for a pair with no p < 1.0). mean_n_muts is the mean mutation count of the scanned seqs
+    mutation bin with k candidates at or under p, over every pair of two scanned seqs of one cluster:
+    the last column also holds the pairs with no p < 1.0. mean_n_muts is the mean mutation count of the scanned seqs
     (mutated, in a cluster of 2 or more). Raises on a repeated uid."""
     uids = [u for cluster, _ in clusters_uid_muts for u in cluster]
     if len(set(uids)) != len(uids):  # a uid is scored within one cluster only
@@ -1445,7 +1445,8 @@ def _scan_bin_full_pairs(clusters_uid_muts, uid_part_antns, glfo, mute_freq_dir,
             n_fill = min(max(sample_cap - n_seen, 0), len(ps))
             sample[n_seen : n_seen + n_fill] = ps[:n_fill]
             n_seen += n_fill
-            slots = rng.integers(0, np.arange(n_seen, n_seen + len(ps) - n_fill), endpoint=True)  # past the cap, each p replaces a random earlier one
+            n_before = np.arange(n_seen, n_seen + len(ps) - n_fill)  # the p seen before each p past the cap
+            slots = rng.integers(0, n_before, endpoint=True)  # past the cap, each p replaces a random earlier one
             in_sample = slots < sample_cap
             slots, i_last = np.unique(slots[in_sample][::-1], return_index=True)  # the last p drawn for a slot stays
             sample[slots] = ps[n_fill:][in_sample][::-1][i_last]
@@ -1454,7 +1455,7 @@ def _scan_bin_full_pairs(clusters_uid_muts, uid_part_antns, glfo, mute_freq_dir,
         _end_pair_block(spill_f, count_at, n_spilled)
     cand_counts = np.empty(len(cand), dtype=np.int64)
     cand_counts[cand_order] = np.cumsum(mut_bin_hist.sum(axis=0))[:len(cand)]
-    mut_bin_hist[:, -1] += n_all_pairs - mut_bin_hist.sum(axis=1)  # the pairs with no p < 1.0
+    mut_bin_hist[:, -1] += n_all_pairs - mut_bin_hist.sum(axis=1)  # the pairs with no p < 1.0, added after cand_counts is taken
     mean_n_muts = n_scanned_muts / float(n_scanned_seqs) if n_scanned_seqs > 0 else 0.0
     return sample[:min(n_seen, sample_cap)].tolist(), cand_counts.tolist(), n_total, mut_bin_hist.tolist(), mean_n_muts
 
