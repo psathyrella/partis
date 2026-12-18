@@ -23,7 +23,7 @@ def seq_by_seq_vollmers(info, threshold, debug=False):
             if any(info[clid][k] != info[uid][k] for k in ('cdr3_length', 'v_gene', 'j_gene')):
                 continue
             cl_seq, u_seq = d_plus_insertions(clid), d_plus_insertions(uid)
-            if len(cl_seq) == len(u_seq) and not utils.hamming_fraction(cl_seq, u_seq) > 1. - threshold:
+            if len(cl_seq) == len(u_seq) and utils.hamming_fraction(cl_seq, u_seq) - (1. - threshold) <= annotationclustering.THRESHOLD_TOLERANCE:
                 return True
         return False
 
@@ -87,8 +87,17 @@ def test_same_partition_order_and_debug_lines_as_seq_by_seq(capsys, seed, n_fami
 def test_member_order_follows_the_passes():
     info = as_info([annotation('far', '', 'AAAAAAAAAA', ''), annotation('end', '', 'CCCCCCCCGG', ''), annotation('start', '', 'CCCCCCCCCC', ''),
                     annotation('middle', '', 'CCCCCCCCCG', '')])
-    # at 0.8 one difference in ten joins and two don't: 'end' gets 'middle' in the first pass, and 'start' (which comes before 'middle') only in the second
-    assert annotationclustering.vollmers(info, 0.8) == [['far'], ['end', 'middle', 'start']]
+    # at 0.85 one difference in ten joins and two don't: 'end' gets 'middle' in the first pass, and 'start' (which comes before 'middle') only in the second
+    assert annotationclustering.vollmers(info, 0.85) == [['far'], ['end', 'middle', 'start']]
+
+
+@pytest.mark.parametrize('threshold, n_differ, seq_len, joined', [
+    (0.9, 1, 10, True), (0.9, 3, 30, True), (0.8, 6, 30, True),  # exactly at the threshold, where 1 - threshold isn't exact in floating point
+    (0.9, 2, 10, False), (0.8, 7, 30, False),
+], ids=['0.9-1-of-10', '0.9-3-of-30', '0.8-6-of-30', '0.9-2-of-10', '0.8-7-of-30'])
+def test_pair_at_the_threshold_is_joined(threshold, n_differ, seq_len, joined):
+    info = as_info([annotation('a', '', 'A' * seq_len, ''), annotation('b', '', 'C' * n_differ + 'A' * (seq_len - n_differ), '')])
+    assert annotationclustering.vollmers(info, threshold) == ([['a', 'b']] if joined else [['a'], ['b']])
 
 
 @pytest.mark.parametrize('other', [{'cdr3_length' : 33}, {'v_gene' : 'v1'}, {'j_gene' : 'j1'}], ids=['cdr3-length', 'v-gene', 'j-gene'])

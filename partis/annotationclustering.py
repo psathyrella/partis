@@ -14,10 +14,11 @@ import six
 
 # ----------------------------------------------------------------------------------------
 BLOCK_BYTES = 2 ** 25  # size cap of one block of seq comparisons
+THRESHOLD_TOLERANCE = 1e-9  # so a pair exactly at the threshold is joined when 1 - threshold isn't exact in floating point
 
 # ----------------------------------------------------------------------------------------
 def matching_neighbors(seqs, threshold, skip_codes):
-    """ For equal length <seqs>, return for each one the indices of the seqs (itself included) that utils.hamming_fraction() puts within 1 - <threshold> of it. """
+    """ For equal length <seqs>, return for each one the indices of the seqs (itself included) that utils.hamming_fraction() puts at most 1 - <threshold> from it. """
     n_seqs, seq_len = len(seqs), len(seqs[0])
     arr = numpy.frombuffer(''.join(seqs).encode('ascii'), dtype=numpy.uint8).reshape(n_seqs, seq_len)
     ambig = numpy.isin(arr, skip_codes)
@@ -35,7 +36,7 @@ def matching_neighbors(seqs, threshold, skip_codes):
             distances = differ.sum(axis=2)
             lengths = numpy.full(distances.shape, seq_len)
         fractions = numpy.divide(distances, lengths, out=numpy.zeros(distances.shape), where=lengths > 0)
-        neighbors.extend(numpy.flatnonzero(row) for row in ~(fractions > 1. - threshold))
+        neighbors.extend(numpy.flatnonzero(row) for row in fractions - (1. - threshold) <= THRESHOLD_TOLERANCE)
     return neighbors
 
 # ----------------------------------------------------------------------------------------
