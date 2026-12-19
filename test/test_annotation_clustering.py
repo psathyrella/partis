@@ -23,7 +23,7 @@ def seq_by_seq_vollmers(info, threshold, debug=False):
             if any(info[clid][k] != info[uid][k] for k in ('cdr3_length', 'v_gene', 'j_gene')):
                 continue
             cl_seq, u_seq = d_plus_insertions(clid), d_plus_insertions(uid)
-            if len(cl_seq) == len(u_seq) and utils.hamming_fraction(cl_seq, u_seq) - (1. - threshold) <= annotationclustering.THRESHOLD_TOLERANCE:
+            if len(cl_seq) == len(u_seq) and utils.hamming_fraction(cl_seq, u_seq) - (1. - threshold) <= 1e-9:
                 return True
         return False
 
@@ -89,6 +89,10 @@ def test_member_order_follows_the_passes():
                     annotation('middle', '', 'CCCCCCCCCG', '')])
     # at 0.85 one difference in ten joins and two don't: 'end' gets 'middle' in the first pass, and 'start' (which comes before 'middle') only in the second
     assert annotationclustering.vollmers(info, 0.85) == [['far'], ['end', 'middle', 'start']]
+    # three passes: each seq is one difference from the next one only
+    info = as_info([annotation('first', '', 'CCCCCCCCCC', ''), annotation('fourth', '', 'CCCCCCCGGG', ''), annotation('third', '', 'CCCCCCCCGG', ''),
+                    annotation('second', '', 'CCCCCCCCCG', '')])
+    assert annotationclustering.vollmers(info, 0.85) == [['first', 'second', 'third', 'fourth']]
 
 
 @pytest.mark.parametrize('threshold, n_differ, seq_len, joined', [
@@ -118,9 +122,34 @@ def test_ambiguous_positions_are_skipped_and_empty_seqs_join():
     assert annotationclustering.vollmers(info, 1.0) == [['a', 'b', 'c'], ['all-n', 'other'], ['empty1', 'empty2']]
 
 
+@pytest.mark.parametrize('gap', ['-', '.'])
+def test_gap_positions_are_skipped(gap):
+    info = as_info([annotation('a', '', 'AC%sTA' % gap, ''), annotation('b', '', 'ACGTA', ''), annotation('c', '', 'ACCTC', '')])
+    assert annotationclustering.vollmers(info, 1.0) == [['a', 'b'], ['c']]  # 'a' differs from 'b' at the gap only
+
+
+def test_equal_seqs_are_compared_once(monkeypatch):
+    sizes = []
+    matching_neighbors = annotationclustering.matching_neighbors
+    monkeypatch.setattr(annotationclustering, 'matching_neighbors', lambda seqs, *args: sizes.append(len(seqs)) or matching_neighbors(seqs, *args))
+    info = as_info([annotation('s%d' % i, '', '', 'AG' if i % 2 else 'AC') for i in range(40)])
+    assert annotationclustering.vollmers(info, 1.0) == [['s%d' % i for i in range(0, 40, 2)], ['s%d' % i for i in range(1, 40, 2)]]
+    assert sizes == [2]
+
+
+def test_threshold_above_one_joins_nothing():
+    info = as_info([annotation('a', '', 'ACGT', ''), annotation('b', '', 'ACGT', ''), annotation('c', '', '', '', v_gene='v1')])
+    assert annotationclustering.vollmers(info, 1.5) == [['a'], ['b'], ['c']]
+
+
+def test_no_annotations():
+    assert annotationclustering.vollmers({}, 0.8) == []
+
+
 def test_several_blocks_give_the_same_neighbors(monkeypatch):
     info = random_info(4, 40, 6., 0.1, 0.02, 1, [12])
     expected = annotationclustering.vollmers(info, 0.8)
+    assert 1 < len(expected) < len(info)  # else the case tests nothing
     monkeypatch.setattr(annotationclustering, 'BLOCK_BYTES', 1)  # one seq per block
     assert annotationclustering.vollmers(info, 0.8) == expected
 

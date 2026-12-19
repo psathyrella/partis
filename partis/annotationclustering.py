@@ -23,7 +23,7 @@ def matching_neighbors(seqs, threshold, skip_codes):
     arr = numpy.frombuffer(''.join(seqs).encode('ascii'), dtype=numpy.uint8).reshape(n_seqs, seq_len)
     ambig = numpy.isin(arr, skip_codes)
     has_ambig = bool(ambig.any())
-    n_rows = max(1, BLOCK_BYTES // max(1, n_seqs * seq_len))
+    n_rows = max(1, BLOCK_BYTES // (n_seqs * max(8, seq_len)))  # the distances take 8 bytes per pair
     neighbors = []
     for istart in range(0, n_seqs, n_rows):
         istop = min(n_seqs, istart + n_rows)
@@ -36,8 +36,15 @@ def matching_neighbors(seqs, threshold, skip_codes):
             distances = differ.sum(axis=2)
             lengths = numpy.full(distances.shape, seq_len)
         fractions = numpy.divide(distances, lengths, out=numpy.zeros(distances.shape), where=lengths > 0)
-        neighbors.extend(numpy.flatnonzero(row) for row in fractions - (1. - threshold) <= THRESHOLD_TOLERANCE)
+        neighbors.extend(numpy.flatnonzero(row).astype(numpy.int32) for row in fractions - (1. - threshold) <= THRESHOLD_TOLERANCE)
     return neighbors
+
+# ----------------------------------------------------------------------------------------
+def distinct_seqs(seqs):
+    """ Return the distinct <seqs> in order of first appearance, and for each seq the index of its distinct seq. """
+    index_of = {}
+    which = [index_of.setdefault(s, len(index_of)) for s in seqs]
+    return list(index_of), which
 
 # ----------------------------------------------------------------------------------------
 def connected_components(neighbors):
@@ -59,16 +66,16 @@ def connected_components(neighbors):
     return components
 
 # ----------------------------------------------------------------------------------------
-def passes_adding_members(members, neighbors):
-    """ Return the passes that build the component <members> from its first seq: each pass goes through the seqs not yet in the cluster, in order, and adds those with a neighbor in it. """
-    in_cluster = numpy.zeros(len(neighbors), dtype=bool)
-    in_cluster[members[0]] = True
+def passes_adding_members(members, neighbors, which):
+    """ Return the passes that build the cluster <members> from its first seq: each pass goes through the seqs not yet in the cluster, in order, and adds those with a neighbor in it. <neighbors> are among the distinct seqs, and <which> is the distinct seq of each seq. """
+    in_cluster = numpy.zeros(len(neighbors), dtype=bool)  # distinct seqs with a seq in the cluster
+    in_cluster[which[members[0]]] = True
     passes, waiting = [[members[0]]], members[1:]
     while waiting:
         added, still_waiting = [], []
         for index in waiting:
-            if in_cluster[neighbors[index]].any():
-                in_cluster[index] = True
+            if in_cluster[neighbors[which[index]]].any():
+                in_cluster[which[index]] = True
                 added.append(index)
             else:
                 still_waiting.append(index)
@@ -123,14 +130,21 @@ def vollmers(info, threshold, debug=False):
     for index, uid in enumerate(uids):
         classes.setdefault((info[uid]['cdr3_length'], info[uid]['v_gene'], info[uid]['j_gene'], len(seqs[index])), []).append(index)
 
+    can_match = -(1. - threshold) <= THRESHOLD_TOLERANCE  # a threshold above 1 doesn't even join equal seqs
     clusters = []  # each cluster as the passes that build it (see passes_adding_members())
     for indices in classes.values():
-        if len(indices) == 1:
-            clusters.append([indices])
+        if len(indices) == 1 or not can_match:
+            clusters.extend([[i]] for i in indices)
             continue
-        neighbors = matching_neighbors([seqs[i] for i in indices], threshold, skip_codes)
-        for members in connected_components(neighbors):
-            clusters.append([[indices[i] for i in added] for added in passes_adding_members(members, neighbors)])
+        distinct, which = distinct_seqs([seqs[i] for i in indices])  # equal seqs have the same neighbors, so they're compared once
+        neighbors = matching_neighbors(distinct, threshold, skip_codes)
+        components = connected_components(neighbors)
+        component_of = {d : icomp for icomp, component in enumerate(components) for d in component}
+        members = [[] for _ in components]  # the seqs of each component, in order
+        for index, idistinct in enumerate(which):
+            members[component_of[idistinct]].append(index)
+        for cluster in members:
+            clusters.append([[indices[i] for i in added] for added in passes_adding_members(cluster, neighbors, which)])
     clusters.sort(key=lambda passes: passes[0][0])  # each cluster starts from the first seq that isn't in an earlier one
 
     if debug:
