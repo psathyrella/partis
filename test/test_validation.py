@@ -397,10 +397,11 @@ def test_ha_cluster_seqs_from_group_inputs(ha_only_dir, capsys):
         ha_repartition.cluster_seqs(dict(job, infname=os.path.join(str(ha_only_dir), 'none', 'input.fa')), 'igh', {})
 
 
-def test_ha_prepare_multiproc_tier(tmp_path, ha_only_dir):
+@pytest.mark.parametrize('locus', ['igh', 'igk'])
+def test_ha_prepare_multiproc_tier(tmp_path, ha_only_dir, locus):
     outdir = copy_dir(ha_only_dir, tmp_path / 'out')
-    ddir, manifest = locus_manifest(outdir, 'igh')
-    for spec in ha_repartition.group_specs(ddir, manifest['groups'], 'igh'):
+    ddir, manifest = locus_manifest(outdir, locus)
+    for spec in ha_repartition.group_specs(ddir, manifest['groups'], locus):
         os.remove(spec['harep_out'])
     drop_ha_results(ddir)  # finished clusters skip the confirmation
     # confirm half the candidates, so both outcomes of the confirmation are covered
@@ -408,17 +409,12 @@ def test_ha_prepare_multiproc_tier(tmp_path, ha_only_dir):
     def count_collapsed(candidates):
         confirmed.extend(j['cluster_id'] for j in candidates[::2])
         return [2 if j['cluster_id'] in confirmed else 1 for j in candidates]
-    _, jobs, bundles = ha_repartition.prepare_all(ddir, manifest['groups'], 'igh', 4, count_collapsed=count_collapsed, multiproc_min_collapsed=2)
+    _, jobs, bundles = ha_repartition.prepare_all(ddir, manifest['groups'], locus, 4, count_collapsed=count_collapsed, multiproc_min_collapsed=2)
     multi = [j for j in jobs if j['n_procs'] > 1]
     assert len(multi) > 0 and sorted(j['cluster_id'] for j in multi) == sorted(confirmed)
     assert jobs[:len(multi)] == multi
-    assert bundles == ha_repartition.read_bundle_list(ha_repartition.bundle_list_fname(ddir, 'igh'), len(jobs))
-    assert ha_repartition.read_task_list(ha_repartition.task_list_fname(ddir, 'igh')) == jobs
-    lddir, lmanifest = locus_manifest(outdir, 'igk')
-    for spec in ha_repartition.group_specs(lddir, lmanifest['groups'], 'igk'):
-        os.remove(spec['harep_out'])
-    _, light_jobs, _ = ha_repartition.prepare_all(lddir, lmanifest['groups'], 'igk', 4, multiproc_min_collapsed=2)
-    assert len(light_jobs) > 0 and all(j['n_procs'] == 1 for j in light_jobs)
+    assert bundles == ha_repartition.read_bundle_list(ha_repartition.bundle_list_fname(ddir, locus), len(jobs))
+    assert ha_repartition.read_task_list(ha_repartition.task_list_fname(ddir, locus)) == jobs
 
 
 def test_ha_confirm_skips_finished_candidates(tmp_path, ha_only_dir):
@@ -450,14 +446,25 @@ def test_ha_bundle_list_must_cover_task_list(tmp_path):
             ha_repartition.read_bundle_list(path, n_jobs)
 
 
-def test_ha_jobs_refuse_more_procs_than_cpus(tmp_path, monkeypatch):
+def test_ha_jobs_run_with_the_cpus_available(tmp_path, monkeypatch, capsys):
     from partis import utils
     monkeypatch.setattr(utils, 'n_available_cpus', lambda: 2)
-    job = {'cluster_id': 'c', 'infname': 'x.fa', 'outdir': str(tmp_path), 'n_seqs': 3, 'n_collapsed': 3, 'n_procs': 8}
-    with pytest.raises(Exception, match='need 8 procs but only 2 cpus'):
-        ha_repartition.run_jobs_in_process([job], argparse.Namespace(workdir=str(tmp_path)), None)
-    write_ha_results(ha_repartition.results_fname(str(tmp_path), 0), [{'cluster_id': 'c', 'partition': [['x', 'y', 'z']]}])  # a finished job needs no cpus
-    assert ha_repartition.run_jobs_in_process([job], argparse.Namespace(workdir=str(tmp_path)), None) == []
+    used = []  # stubs below: no sw or hmm runs, only the process count the driver gets is read
+    def driver(seqs, args, glfo, outfname, workdir, n_procs):
+        used.append(n_procs)
+        return argparse.Namespace(input_info={'x': None})
+    monkeypatch.setattr(ha_repartition, '_cluster_driver', driver)
+    monkeypatch.setattr(ha_repartition, 'cluster_seqs', lambda job, locus, inputs: [('x', 'ACGT')])
+    monkeypatch.setattr(ha_repartition, '_run_unless_no_sw_pass', lambda step, parter: False)
+    jobs = [{'cluster_id': cid, 'infname': 'x.fa', 'outdir': str(tmp_path), 'n_seqs': 1, 'n_collapsed': 1, 'n_procs': n_procs} for cid, n_procs in [('c', 8), ('d', 1)]]
+    args = argparse.Namespace(workdir=str(tmp_path), locus='igk')
+    timing_csv = str(tmp_path / 'timing.csv')
+    assert [row[3] for row in ha_repartition.run_jobs_in_process(jobs, args, None, timing_csv=timing_csv)] == [2, 1]
+    assert used == [2, 1]
+    with open(timing_csv) as tfile:
+        assert [line.strip().split(',')[-1] for line in tfile] == ['n_procs', '2', '1']
+    assert capsys.readouterr().out.count('planned for 8 procs, running with the 2 cpus available') == 1
+    assert ha_repartition.run_jobs_in_process(jobs, args, None) == []  # both have a result line
 
 
 def test_ha_result_lines(tmp_path):
