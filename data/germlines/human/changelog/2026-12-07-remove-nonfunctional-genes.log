@@ -1,0 +1,16 @@
+# 2026-12-07  issue #485 (remove the genes relabeled P)
+# command:
+./data/germlines/remove-nonfunctional-genes.py --species human --write
+
+# ================================ full output ================================
+igh: removing 0 genes ()
+igk: removing 0 genes ()
+igl: removing 5 genes (5 P)
+    IGLJ3-4*01_g17-                                    P
+    IGLJ3-2*01_g11-                                    P
+    IGLJ1*01_g17-                                      P
+    IGLJ7*01_i7t_i16g                                  P
+    IGLJ1*01_a23-                                      P
+  wrote igl to data/germlines/human
+
+note now rewrite the functionality file: ./data/germlines/write-functionalities.py --species human --gldir data/germlines/human --write
