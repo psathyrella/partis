@@ -7635,28 +7635,31 @@ def read_vsearch_search_file(fname, userfields, seqdict, glfo, region, get_annot
         return hamming_distance(tmpgl, tmpqr, return_len_excluding_ambig=True, return_mutated_positions=True)
 
     # for each query, keep only the matches (genes) with the best id/score, in the order vsearch wrote them (vsearch writes one line per accepted target, so with a large --maxaccepts most lines are worse matches, and keeping them all costs a lot of time and memory)
-    ifield = {f : userfields.index(f) for f in ['query', 'target', 'ids', 'caln', 'qilo', 'qihi', 'tilo', 'tihi']}
-    query_info = {}
+    iquery, itarget, iids, icaln, iqilo, iqihi, itilo, itihi = [userfields.index(f) for f in ['query', 'target', 'ids', 'caln', 'qilo', 'qihi', 'tilo', 'tihi']]
+    query_info, best_scores = {}, {}
     with open(fname) as alnfile:
         reader = csv.reader(alnfile, delimiter=str('\t'))  # NOTE start/end positions are 1-indexed
         for line in reader:  # NOTE similarity to waterer.read_query()
-            query, score = line[ifield['query']], int(line[ifield['ids']])
-            if query in query_info and score < query_info[query][0]['ids']:
+            if len(line) == 0:
+                continue
+            query, score = line[iquery], int(line[iids])
+            if query in best_scores and score < best_scores[query]:
                 continue
             matchfo = {
                 'ids' : score,
-                'gene' : line[ifield['target']],
-                'cigar' : line[ifield['caln']],
-                'qrbounds' : (int(line[ifield['qilo']]) - 1, int(line[ifield['qihi']])),
-                'glbounds' : (int(line[ifield['tilo']]) - 1, int(line[ifield['tihi']])),
+                'gene' : line[itarget],
+                'cigar' : line[icaln],
+                'qrbounds' : (int(line[iqilo]) - 1, int(line[iqihi])),
+                'glbounds' : (int(line[itilo]) - 1, int(line[itihi])),
             }
-            if query not in query_info or score > query_info[query][0]['ids']:  # note that a surprisingly large number of targets give the same score, and you seem to get a little closer to what sw does if you sort alphabetically, but in the end it doesn't/shouldn't matter
+            if query not in best_scores or score > best_scores[query]:
+                best_scores[query] = score
                 query_info[query] = [matchfo]
-            else:
+            else:  # note that a surprisingly large number of targets give the same score, and you seem to get a little closer to what sw does if you sort alphabetically, but in the end it doesn't/shouldn't matter
                 query_info[query].append(matchfo)
 
     query_info = OrderedDict((q, query_info[q]) for q in sorted(query_info))  # multithreaded vsearch writes queries in a different order each run, and the fractional gene counts below are summed in this order, so without sorting they differ by float rounding between runs (which then changes the tie-breaking in allele removal)
-    failed_queries = list(set(seqdict) - set(query_info))
+    failed_queries = list(set(seqdict) - set(query_info))  # uh... need to handle failures better than this
 
     # then count up how many matches there were for each gene over all the sequences (to account for multiple matches with the same score, the count is not an integer)
     gene_counts = {}
