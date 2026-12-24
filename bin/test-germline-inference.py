@@ -9,6 +9,7 @@ import time
 import sys
 import os
 import glob
+import yaml
 import colored_traceback.always
 
 from subprocess import check_call
@@ -16,6 +17,7 @@ from subprocess import check_call
 import partis.utils as utils
 import partis.glutils as glutils
 import partis.processargs as processargs
+import partis.clusterpath as clusterpath
 
 # ----------------------------------------------------------------------------------------
 def cov_cmd():
@@ -38,14 +40,12 @@ def get_outfname(args, method, annotation_performance_plots=False, return_parent
 def simulate(args):
     if utils.output_exists(args, args.simfname):
         return
-    cmd_str = args.partis_path + ' simulate --n-sim-events ' + str(args.n_sim_events) + ' --outfname ' + args.simfname + ' --n-leaves ' + str(args.n_leaves) + ' --rearrange-from-scratch --force-dont-generate-germline-set --shm-parameter-dir ' + utils.scratch_parameter_dir(locus=args.locus)
+    cmd_str = args.partis_path + ' simulate --n-leaves ' + str(args.n_leaves) + ' --rearrange-from-scratch --force-dont-generate-germline-set --shm-parameter-dir ' + (utils.scratch_parameter_dir(locus=args.locus) if args.shm_parameter_dir is None else args.shm_parameter_dir)
     cmd_str += ' --allow-nonfunctional-scratch-seqs'
     if args.n_leaf_distribution is None:
         cmd_str += ' --constant-number-of-leaves'
     else:
         cmd_str += ' --n-leaf-distribution ' + args.n_leaf_distribution
-    if args.mut_mult is not None:
-        cmd_str += ' --mutation-multiplier ' + str(args.mut_mult)
     if args.root_mrca_weibull_parameter is not None:
         cmd_str += ' --root-mrca-weibull-parameter ' + str(args.root_mrca_weibull_parameter)
 
@@ -71,8 +71,9 @@ def simulate(args):
                 raise Exception('--allele-prevalence-freqs %s not normalized' % args.allele_prevalence_freqs)
             if len(args.allele_prevalence_freqs) != len(sglfo['seqs']['v']):  # already checked when parsing args, but, you know...
                 raise Exception('--allele-prevalence-freqs %d not the same length as sglfo %d' % (len(args.allele_prevalence_freqs), len(sglfo['seqs']['v'])))
-            gene_list = sorted(sglfo['seqs']['v']) if len(added_snp_names) == 0 else list(set(args.sim_v_genes)) + added_snp_names
+            gene_list = sorted(sglfo['seqs']['v'])  # final simulation genes (templates already removed unless --dont-remove-template-genes, new snpd alleles added), in the alphabetical order that --help describes
             prevalence_freqs = {'v' : {g : f for g, f in zip(gene_list, args.allele_prevalence_freqs)}, 'd' : {}, 'j' : {}}
+            print('  allele prevalence freqs: %s' % '  '.join('%s %.3f' % (utils.color_gene(g), prevalence_freqs['v'][g]) for g in gene_list))
             glutils.write_allele_prevalence_freqs(prevalence_freqs, args.allele_prevalence_fname)
             cmd_str += ' --allele-prevalence-fname ' + args.allele_prevalence_fname
 
@@ -81,9 +82,35 @@ def simulate(args):
     # glutils.print_glfo(sglfo)
 
     # run simulation
-    if args.seed is not None:
-        cmd_str += ' --random-seed ' + str(args.seed)
-    utils.simplerun(cmd_str, dryrun=args.dryrun)
+    def subcmd(n_events, outfname, mut_mult, seed):
+        sstr = cmd_str + ' --n-sim-events %d --outfname %s' % (n_events, outfname)
+        if mut_mult is not None:
+            sstr += ' --mutation-multiplier ' + str(mut_mult)
+        if seed is not None:
+            sstr += ' --random-seed ' + str(seed)
+        return sstr
+    if args.unmutated_fraction == 0:
+        utils.simplerun(subcmd(args.n_sim_events, args.simfname, args.mut_mult, args.seed), dryrun=args.dryrun)
+    else:  # simulate an unmutated fraction of the events separately (mutation multiplier 0), with the same germline set and prevalences, then merge, so the distribution of mutation counts has a spike at zero like a real repertoire with naive cells
+        n_unmutated = int(round(args.unmutated_fraction * args.n_sim_events))
+        subfos = [(args.n_sim_events - n_unmutated, utils.insert_before_suffix('-mutated', args.simfname), args.mut_mult, args.seed),
+                  (n_unmutated, utils.insert_before_suffix('-unmutated', args.simfname), 0, None if args.seed is None else args.seed + 1000000)]
+        for sfo in subfos:
+            if sfo[0] > 0:
+                utils.simplerun(subcmd(*sfo), dryrun=args.dryrun)
+        if args.dryrun:
+            return
+        glfo, antn_list, true_partition = None, [], []
+        for sfo in subfos:
+            if sfo[0] == 0:
+                continue
+            tglfo, tantns, tcpath = utils.read_output(sfo[1])
+            glfo = tglfo
+            antn_list += tantns
+            true_partition += [l['unique_ids'] for l in tantns]
+        all_uids = [u for c in true_partition for u in c]
+        assert len(all_uids) == len(set(all_uids)), 'uid collision between mutated and unmutated simulation'
+        utils.write_annotations(args.simfname, glfo, antn_list, utils.simulation_headers, partition_lines=clusterpath.ClusterPath(partition=true_partition).get_partition_lines())
 
 # ----------------------------------------------------------------------------------------
 def run_other_method(args, method):
@@ -160,7 +187,12 @@ def run_partis_parameter_cache(args, method):
 
     # generate germline set and cache parameters
     cmd_str = args.partis_path + ' cache-parameters --infname ' + args.simfname + ' --only-smith-waterman'
-    cmd_str += ' --initial-germline-dir %s' % (args.default_germline_dir if args.gls_gen else args.inf_glfo_dir)
+    cmd_str += ' --initial-germline-dir %s' % (args.default_germline_dir if (args.gls_gen or args.inf_full_default_set) else args.inf_glfo_dir)
+    if method == 'partis' and not args.dont_remove_unlikely_alleles:
+        cmd_str += ' --allele-removal-outdir %s' % get_allele_removal_dir(args, method)
+    for astr in ['dont_remove_unlikely_alleles', 'dont_find_new_alleles']:
+        if getattr(args, astr):
+            cmd_str += ' --%s' % astr.replace('_', '-')
     if method == 'partis':
         cmd_str += ' --debug-allele-finding' # --always-find-new-alleles'
         cmd_str += ' --is-simu --simulation-germline-dir ' + args.outdir + '/germlines/simulation'  # alleleclusterer is the only one that really uses this, but for now I want its dbg output to have the sim info
@@ -199,6 +231,58 @@ def write_inf_glfo(args):  # read default glfo, restrict it to the specified all
     glutils.write_glfo(args.inf_glfo_dir, inf_glfo)
 
 # ----------------------------------------------------------------------------------------
+def get_allele_removal_dir(args, method):
+    return args.outdir + '/' + method + '/allele-removal/germline-sets'
+
+# ----------------------------------------------------------------------------------------
+def v_naive_hamming(args, method):  # per read, hamming distance between the true and inferred naive sequence over the true v region, using the final smith-waterman annotations (which use the final inferred germline set)
+    swfnames = glob.glob('%s/%s/sw-cache-*.yaml' % (args.outdir, method))
+    assert len(swfnames) == 1, 'expected one sw cache file, got %s' % swfnames
+    _, inf_antns, _ = utils.read_output(swfnames[0])
+    inf_naive = {l['unique_ids'][0] : l['naive_seq'] for l in inf_antns}
+    _, sim_antns, _ = utils.read_output(args.simfname)
+    dists, n_length_mismatch = [], 0
+    for sline in sim_antns:
+        vbounds = sline['regional_bounds']['v']
+        for uid in sline['unique_ids']:
+            if uid not in inf_naive:
+                continue
+            if len(inf_naive[uid]) != len(sline['naive_seq']):  # sw padded or trimmed the read
+                n_length_mismatch += 1
+                continue
+            dists.append(utils.hamming_distance(sline['naive_seq'][vbounds[0] : vbounds[1]], inf_naive[uid][vbounds[0] : vbounds[1]]))
+    hfo = {
+        'v-naive-hamming-mean' : float(numpy.mean(dists)) if len(dists) > 0 else None,
+        'v-naive-hamming-frac-nonzero' : float(numpy.mean([d > 0 for d in dists])) if len(dists) > 0 else None,
+        'v-naive-hamming-n-reads' : len(dists),
+        'v-naive-hamming-n-length-mismatch' : n_length_mismatch,
+    }
+    print('  %s v naive hamming distance: mean %s, fraction nonzero %s, over %d reads (%d skipped for length mismatch)' % (method, hfo['v-naive-hamming-mean'], hfo['v-naive-hamming-frac-nonzero'], len(dists), n_length_mismatch))
+    return hfo
+
+# ----------------------------------------------------------------------------------------
+def evaluate(args, method, step='final'):  # compare inferred v germline set to the simulation's, and write missing/spurious alleles to <outdir>/<method>/performance-<step>.yaml (<step> is 'final' or 'allele-removal')
+    region = 'v'
+    sglfo = glutils.read_glfo(args.outdir + '/germlines/simulation', locus=args.locus)
+    iglfo = glutils.read_glfo(get_outfname(args, method, return_parent_gl_dir=True) if step == 'final' else get_allele_removal_dir(args, method), locus=args.locus)
+    sim_seqs, inf_seqs = [set(g['seqs'][region].values()) for g in (sglfo, iglfo)]
+    perf = {  # 'exact' compares full sequences; the other compares after synchronize_glfos(), which calls alleles equivalent if they differ only in the last few bases (exclusion_3p in find_equivalent_gene_in_glfo())
+        'n-sim' : len(sglfo['seqs'][region]),
+        'n-inf' : len(iglfo['seqs'][region]),
+        'n-missing-exact' : len(sim_seqs - inf_seqs),
+        'n-spurious-exact' : len(inf_seqs - sim_seqs),
+    }
+    glutils.synchronize_glfos(ref_glfo=sglfo, new_glfo=iglfo, region=region)
+    perf['missing'] = sorted(set(sglfo['seqs'][region]) - set(iglfo['seqs'][region]))
+    perf['spurious'] = sorted(set(iglfo['seqs'][region]) - set(sglfo['seqs'][region]))
+    print('  %s %s: %d sim, %d inferred v alleles   missing: %s   spurious: %s   (exact sequence: %d missing, %d spurious)' % (method, step, perf['n-sim'], perf['n-inf'], ' '.join(utils.color_gene(g) for g in perf['missing']) if len(perf['missing']) > 0 else '-',
+                                                                                                           ' '.join(utils.color_gene(g) for g in perf['spurious']) if len(perf['spurious']) > 0 else '-', perf['n-missing-exact'], perf['n-spurious-exact']))
+    if step == 'final':
+        perf.update(v_naive_hamming(args, method))
+    with open('%s/%s/performance-%s.yaml' % (args.outdir, method, step), 'w') as pfile:
+        yaml.dump(perf, pfile, default_flow_style=False)
+
+# ----------------------------------------------------------------------------------------
 def run_tests(args):
     print('seed %d' % args.seed)
     # all fcns return immediately if output already exists
@@ -207,13 +291,17 @@ def run_tests(args):
         simulate(args)
         args.methods.remove('simu')
 
-    if not args.gls_gen:
+    if not args.gls_gen and not args.inf_full_default_set:
         write_inf_glfo(args)
     for method in args.methods:
         if args.plot_annotation_performance:
             run_performance_plot(args, method)
         elif method == 'partis' or method == 'full':
             run_partis_parameter_cache(args, method)
+            if not args.dryrun:
+                if method == 'partis' and not args.dont_remove_unlikely_alleles:
+                    evaluate(args, method, step='allele-removal')
+                evaluate(args, method)
         else:
             run_other_method(args, method)
 
@@ -346,6 +434,9 @@ parser.add_argument('--seed', type=int, default=int(time.time()), help='random s
 parser.add_argument('--gls-gen', action='store_true', help='generate a random germline set from scratch (parameters specified above), and infer a germline set from scratch, instead of using --sim-v-genes, --dj-genes, --inf-v-genes.')
 parser.add_argument('--sim-v-genes', default='IGHV4-39*01:IGHV4-39*08', help='V genes to use for simulation')
 parser.add_argument('--inf-v-genes', default='IGHV4-39*01', help='V genes to use for inference')
+parser.add_argument('--inf-full-default-set', action='store_true', help='start inference from the full default germline set (as with --gls-gen) instead of from --inf-v-genes, while still simulating with --sim-v-genes')
+parser.add_argument('--dont-remove-unlikely-alleles', action='store_true', help='passed to partis: turn off allele removal')
+parser.add_argument('--dont-find-new-alleles', action='store_true', help='passed to partis: turn off allele finding')
 parser.add_argument('--dj-genes', default='IGHD6-19*01:IGHJ4*02', help='D and J genes to use for both simulation and inference')
 parser.add_argument('--snp-positions', help='colon-separated list (length must equal length of <--sim-v-genes>) of comma-separated snp positions for each gene, e.g. for two genes you might have \'3,71:45\'')
 parser.add_argument('--nsnp-list', help='colon-separated list (length must equal length of <--sim-v-genes> unless --gls-gen) of the number of snps to generate for each gene (each snp at a random position). If --gls-gen, then this still gives the number of snpd genes, but it isn\'t assumed to be the same length as anything [i.e. we don\'t yet know how many v genes there\'ll be]')
@@ -357,6 +448,8 @@ parser.add_argument('--min-sim-allele-prevalence-freq', default=glutils.default_
 parser.add_argument('--allele-prevalence-freqs', help='colon-separated list of allele prevalence frequencies, including newly-generated snpd genes (ordered alphabetically)')
 parser.add_argument('--dont-remove-template-genes', action='store_true', help='when generating snps, *don\'t* remove the original gene before simulation')  # NOTE template gene removal is the default for glutils.generate_germline_set
 parser.add_argument('--mut-mult', type=float, help='DO NOT USE use --mutation-multiplier (see below)')
+parser.add_argument('--unmutated-fraction', type=float, default=0., help='simulate this fraction of the events with no SHM (mutation multiplier 0), and the rest with --mutation-multiplier, then merge them, so that the distribution of mutation counts has the spike at zero that real repertoires with naive cells have')
+parser.add_argument('--shm-parameter-dir', help='shm parameter dir for simulation (default: the pooled scratch parameter dir for --locus, see data/recombinator/scratch-parameters/README.md)')
 parser.add_argument('--mutation-multiplier', type=float, help='see bin/partis --help')  # see note below
 parser.add_argument('--slurm', action='store_true')
 parser.add_argument('--overwrite', action='store_true')
