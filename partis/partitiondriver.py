@@ -330,6 +330,8 @@ class PartitionDriver(object):
             alremover = AlleleRemover(self.glfo, self.args, simglfo=self.simglfo, reco_info=self.reco_info)
             alremover.finalize({'v' : self.vs_info['gene-counts']}, annotations=(None if len(self.vs_info['annotations']) == 0 else self.vs_info['annotations']), debug=self.args.debug_allele_finding)
             glutils.remove_genes(self.glfo, alremover.genes_to_remove)
+            if self.args.allele_removal_outdir is not None:  # mostly for testing allele removal on its own (e.g. in bin/test-germline-inference.py)
+                glutils.write_glfo(self.args.allele_removal_outdir, self.glfo, debug=True)
             self.vs_info = None  # don't want to keep this around, since it has alignments against all the genes we removed (also maybe memory control)
             alremover = None  # memory control (not tested)
 
