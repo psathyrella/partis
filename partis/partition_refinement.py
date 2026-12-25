@@ -1246,6 +1246,8 @@ def derive_mut_bin_cutoffs(bin_alpha, mut_bin_hist, mean_n_muts):
     at most WEIGHTED_DESCENT_MUT_BIN_MAX_CUTOFF, at which its pairs expected by chance are at most
     WEIGHTED_DESCENT_MUT_BIN_FDR of its pairs under the candidate.
     A bin with no such candidate, and every other bin, takes <bin_alpha>.
+    A tuned cutoff, not a bound on chance links: the rule stops at the mean since the p-values of pairs
+    mutated more than the mean are too small for the count of pairs expected by chance to hold.
     mut_bin_hist, mean_n_muts: as _scan_bin_full_pairs returns them."""
     cand = np.sort(WEIGHTED_DESCENT_CAND)
     hist = np.array(mut_bin_hist, dtype=np.int64)

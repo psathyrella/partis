@@ -1,3 +1,4 @@
+import collections
 import io
 import math
 import multiprocessing
@@ -723,6 +724,20 @@ def test_scan_bin_full_pairs_matches_pair_loop(monkeypatch):
             sample_of = lambda seed: prf._scan_bin_full_pairs(clusters, None, None, None, n_seqs, io.BytesIO(), sample_cap=sample_cap, max_cutoff=max_cutoff, seed=seed)[0]
             assert sample_of(1) == out[0] != sample_of(2)
     assert 0 < n_spilled[prf.WEIGHTED_DESCENT_MAX_CUTOFF] < n_spilled[1e-1] < n_spilled[float('inf')] == ref[2]
+
+
+def test_scan_bin_full_pairs_sample_picks_every_pair_at_one_rate(monkeypatch):
+    monkeypatch.setattr(prf, 'uid_param_dir_freqs', _random_uid_freqs)
+    clusters = _random_descent_clusters(random.Random(21))
+    n_seqs = sum(len(c) for c, _ in clusters)
+    few_pairs = clusters[3:4]  # with few pairs a draw bound off by one moves the rate of the first ones
+    sample_of = lambda sample_cap, seed: prf._scan_bin_full_pairs(few_pairs, None, None, None, n_seqs, io.BytesIO(), sample_cap=sample_cap, seed=seed)[0]
+    all_ps = sample_of(2000000, 1)
+    sample_cap, n_seeds = 2, 2000
+    assert 2 * sample_cap < len(all_ps) == len(set(all_ps)) < 20
+    n_picked = collections.Counter(p for seed in range(n_seeds) for p in sample_of(sample_cap, seed))
+    n_expected = n_seeds * sample_cap / float(len(all_ps))
+    assert all(abs(n_picked[p] - n_expected) < 4 * n_expected ** 0.5 for p in all_ps)
 
 
 def _split_by_pair_dict_reference(spill_f, members, uid_muts, alpha, n_seqs):
