@@ -273,8 +273,6 @@ def prepare_all(disjoint_dir, groups, locus, n_bundles, count_collapsed=None, mi
     None the sw count stands unconfirmed). With write_plan False the task list and bundle list
     are not written, so a later run makes its own plan. Returns (specs, jobs, bundles)."""
     from partis import utils
-    if locus != 'igh':  # multi-proc HA is validated on heavy chain only
-        multiproc_min_collapsed = None
     specs = group_specs(disjoint_dir, groups, locus)
     todo = [s for s in specs if not os.path.exists(s['harep_out'])]  # existence is ha-repartition's completion signal, so a truncated output is never re-made
     results = utils.map_groups(_prepare_group, [(s, min_cluster_size, multiproc_min_collapsed) for s in todo], n_procs,
@@ -393,7 +391,7 @@ def cluster_seqs(job, locus, inputs):
 
 
 def _cluster_driver(seqs, args, glfo, outfname, workdir, n_procs):
-    # PartitionDriver on one cluster's (uid, seq) pairs, reseeded so its result does not depend on bundling or order
+    # PartitionDriver on one cluster's (uid, seq) pairs, reseeded so its result does not depend on bundling or order (it can on <n_procs>)
     from partis import disjointgrouper, seqfileopener
     from partis.partitiondriver import PartitionDriver
     a = copy.copy(args)
@@ -499,14 +497,16 @@ def run_jobs_in_process(jobs, args, glfo, timing_csv=None, job_start=0):
     cluster that has a result line is not run. The only difference from a
     per-cluster subprocess is that Python/import/glfo startup is paid
     once for the whole batch instead of once per cluster (the dominant per-cluster cost
-    at these sizes). Returns (cluster_id, n_seqs, wall_sec) timing rows."""
+    at these sizes). Returns (cluster_id, n_seqs, wall_sec, n_procs) timing rows, n_procs the
+    process count the job started with."""
     import time
     import csv as _csv
     from partis import utils
     todo = jobs_todo(jobs)
     n_max = max([j['n_procs'] for j in todo] + [1])
-    if n_max > utils.n_available_cpus():
-        raise Exception('HA jobs need %d procs but only %d cpus are available' % (n_max, utils.n_available_cpus()))
+    n_cpus = utils.n_available_cpus()
+    if n_max > n_cpus:
+        print('    %s HA jobs planned for %d procs, running with the %d cpus available' % (utils.wrnstr(), n_max, n_cpus))
     base_workdir = args.workdir
     rows, inputs, out = [], {}, None
     for i, job in enumerate(todo):
@@ -514,7 +514,8 @@ def run_jobs_in_process(jobs, args, glfo, timing_csv=None, job_start=0):
         t0 = time.time()
         workdir = '%s/ha-work-%d-%s' % (base_workdir, i, uuid.uuid4().hex)  # unique, since tasks can share a --workdir
         outfname, rfname = '%s-partition.yaml' % workdir, results_fname(job['outdir'], job_start)
-        parter = _cluster_driver(seqs, args, glfo, outfname, workdir, job['n_procs'])
+        n_procs = min(job['n_procs'], n_cpus)
+        parter = _cluster_driver(seqs, args, glfo, outfname, workdir, n_procs)
         if _run_unless_no_sw_pass(lambda: _run_sw_and_partition(parter), parter):
             parter.clean()
             partition = _load_best_partition(outfname)
@@ -528,7 +529,7 @@ def run_jobs_in_process(jobs, args, glfo, timing_csv=None, job_start=0):
             out = _open_results(rfname)
         out.write('%s\n' % json.dumps({'cluster_id': job['cluster_id'], 'partition': partition}))
         out.flush()  # so a killed slice keeps every finished cluster
-        rows.append((job['cluster_id'], job['n_seqs'], round(time.time() - t0, 3)))
+        rows.append((job['cluster_id'], job['n_seqs'], round(time.time() - t0, 3), n_procs))
     if out is not None:
         out.close()
     if timing_csv and rows:
@@ -536,7 +537,7 @@ def run_jobs_in_process(jobs, args, glfo, timing_csv=None, job_start=0):
         with open(timing_csv, 'a') as f:
             w = _csv.writer(f)
             if write_header:
-                w.writerow(['cluster_id', 'n_seqs', 'wall_sec'])
+                w.writerow(['cluster_id', 'n_seqs', 'wall_sec', 'n_procs'])
             w.writerows(rows)
     return rows
 
