@@ -42,6 +42,8 @@ class AlleleRemover(object):
         self.finalized = False
 
         self.alleles_per_group = 2 if self.args.dont_find_new_alleles else 1
+        if not 0 <= self.args.allele_removal_ratio <= 1:
+            raise Exception('--allele-removal-ratio has to be between 0 and 1, but got %f' % self.args.allele_removal_ratio)
         self.n_max_snps = {
             'v' : self.args.n_max_snps - 2,  # not sure why I originally put the 2 there, maybe just to adjust the space between where allelefinder stops looking and where alleleclusterer starts?
             'd' : 5,  # if you make it simply proportional to the v one, it ends up less than 1 (also, you really want it to depend both on the sequence length and the density of the imgt set for the region [and maybe relative shm rates in the region])
@@ -79,11 +81,17 @@ class AlleleRemover(object):
         return class_counts
 
     # ----------------------------------------------------------------------------------------
+    def v_distance(self, gene1, gene2):
+        return n_mismatches_best_shift(self.glfo['seqs']['v'][gene1], self.glfo['seqs']['v'][gene2])
+
+    # ----------------------------------------------------------------------------------------
     def choose_genes_to_keep(self, region, sorted_gene_counts, easycounts, total_counts, class_counts):
         def too_rare(gfo):  # always skip everybody that's super uncommon
             return float(gfo['counts']) / total_counts < self.args.min_allele_prevalence_fractions[region]
-        def same_as_top(gclass, gfo):  # indistinguishable from the class's most common one (the matches are probably mostly really the best one), over the whole V (see n_mismatches_best_shift())
-            return n_mismatches_best_shift(self.glfo['seqs'][region][gclass[0]['gene']], self.glfo['seqs'][region][gfo['gene']]) == 0
+        def same_as_top(gclass, gfo):  # indistinguishable from the class's most common one (the matches are probably mostly really the best one)
+            if region == 'v':  # over the whole V, since some alleles differ only past the end of the cysteine, where the class seqs stop
+                return self.v_distance(gclass[0]['gene'], gfo['gene']) == 0
+            return utils.hamming_distance(gclass[0]['seq'], gfo['seq']) == 0
         genes_to_keep = set()
         candidates = set()  # genes that aren't kept by the per-class rule, but that can be kept by the ratio rule
         for gclass in class_counts:
@@ -96,11 +104,14 @@ class AlleleRemover(object):
                     kept_this_class.append(gfo['gene'])
                 else:
                     candidates.add(gfo['gene'])
-        if region == 'v':  # then keep any other allele whose count is at least --allele-removal-ratio times that of the closest kept allele (in any class, since reads spill over from close alleles in other classes too). Reads from a present allele spill onto its neighbors through SHM and 3' deletions: in simulation up to SHM multiplier 2, a ratio of 0.4 kept a few such absent alleles and 0.5 kept none (see psathyrella/partis#491). Not used for d and j, since it hasn't been tested on them.
+        if region == 'v':  # not used for d and j, since it hasn't been tested on them
+            # then keep any other allele whose count is at least --allele-removal-ratio times that of the closest kept allele, in any class (reads spill over from close alleles in other classes too).
+            # Candidates go in count order, and one kept this way can be the closest kept allele for later ones. Ties go to the larger count, then the gene name, for a repeatable result.
+            # Reads from a present allele spill onto its neighbors through SHM and 3' deletions (simulation tests of the ratio are in psathyrella/partis#491).
             for gene, counts in sorted_gene_counts:
                 if gene not in candidates:
                     continue
-                closest = min(genes_to_keep, key=lambda g: (n_mismatches_best_shift(self.glfo['seqs'][region][gene], self.glfo['seqs'][region][g]), -easycounts[g]))
+                closest = min(genes_to_keep, key=lambda g: (self.v_distance(gene, g), -easycounts[g], g))  # <genes_to_keep> isn't empty, since a candidate only appears after its class's top is kept
                 if counts >= self.args.allele_removal_ratio * easycounts[closest]:
                     genes_to_keep.add(gene)
         return genes_to_keep
@@ -151,15 +162,12 @@ class AlleleRemover(object):
 
         for iclass in range(len(class_counts)):
             gclass = class_counts[iclass]
-            kept_this_class = []
+            kept_this_class = [gfo['gene'] for gfo in gclass if gfo['gene'] in genes_to_keep]
             for ig in range(len(gclass)):
                 gfo = gclass[ig]
 
-                if gfo['gene'] in genes_to_keep:
-                    kept_this_class.append(gfo['gene'])
-
                 if debug and gfo['gene'] in genes_to_keep:
-                    snpstr = ' ' if ig == 0 else '(%d)' % utils.hamming_distance(gclass[0]['seq'], gfo['seq'])  # only happens if we keep more than one from this class
+                    snpstr = ' ' if ig == 0 else '(%d)' % (self.v_distance(gclass[0]['gene'], gfo['gene']) if region == 'v' else utils.hamming_distance(gclass[0]['seq'], gfo['seq']))  # only happens if we keep more than one from this class
                     print('\n      %s%-s  %7s%s  %-3s' % ('- ' if ig > 0 else '  ', utils.color_gene(gfo['gene'], width=20), count_str(gfo['counts']), simcountstr(gfo['gene'], '4'), snpstr), end=' ')
             if debug:
                 if len(kept_this_class) == 0:
