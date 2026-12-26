@@ -70,7 +70,7 @@ def read_mute_counts(indir, gene, locus, extra_genes=None, debug=False):  # NOTE
 min_substitution_counts = 10  # below this many observed substitutions from a base, its mutations are spread evenly over the three targets (with fewer, each single count moves a target's fraction by more than 0.1, so the measured fractions are mostly noise)
 
 # ----------------------------------------------------------------------------------------
-def get_substitution_counts(counts, germline_seq):  # substitution counts [from base][to base] pooled over positions: at each position with an ACGT germline base, every count of another base is a substitution from it
+def get_substitution_counts(counts, germline_seq):  # return a table [from base][to base] of how many times the gene's germline base was observed mutated to each other base, summed over all positions (at each position with an ACGT germline base, every count of a different base is a substitution from it)
     substitution_counts = {n : {t : 0 for t in utils.nukes} for n in utils.nukes}
     for pos, pcounts in counts.items():
         germline_base = germline_seq[pos] if pos < len(germline_seq) else None
@@ -90,13 +90,18 @@ def get_target_fractions(substitution_counts, from_base):  # fraction of substit
 
 # ----------------------------------------------------------------------------------------
 def convert_counts_at_differing_positions(counts, source_seq, own_seq, substitution_counts=None):
-    # <counts> are per-base counts from <source_seq>'s gene, to be used for a gene with germline <own_seq> (e.g. a new allele that has no counts of its own, using its template's).
-    # At a position where the two germline bases differ, the source base's count is mostly the source gene's unmutated reads, not mutations to that base, so left as is, almost every mutation
-    # there would go back to the source base. So there, divide the position's mutated observations among the own base's targets by the source gene's own substitution fractions from the own base
-    # (pooled over its positions with that germline base). <n_mutated> includes the own base's count (which can include reads from an allele with that base); it only matters relative to the pseudocounts,
-    # min_fraction and shm_target_spread in recombinator get_pbfreqs(), since only the targets' ratios are used. The own base's entry is set to the source base's count, but its value doesn't matter, since get_pbfreqs() zeroes the naive base.
-    # Positions where either base isn't ACGT, or that are past the end of either sequence, are unchanged. <counts>, <source_seq> and <own_seq> must be indexed by the same positions (see
-    # align_counts_to_own_seq()). <substitution_counts> defaults to those of <counts> and <source_seq>.
+    # Return a copy of <counts> in which the counts at each position where <source_seq> and <own_seq> have different germline bases are replaced by an estimate of where mutations from <own_seq>'s base go.
+    # <counts> are per-base counts observed on <source_seq>'s gene, which we use for the gene with germline <own_seq> because it has none of its own (e.g. a new allele, using its template's counts).
+    # <counts>, <source_seq> and <own_seq> must be indexed by the same positions (see align_counts_to_own_seq()).
+    # Why: at a differing position, the source base's count is mostly the source gene's unmutated reads, not mutations to that base, so if we left it, nearly every simulated mutation there would go to the source base.
+    # How: the new counts are the position's mutated observations (all its counts except the source base's), divided among the three bases other than the own base in the proportions in which the source gene's
+    # mutations from the own base go to them, pooled over the whole gene (<substitution_counts>, see get_substitution_counts() and get_target_fractions()).
+    # Details:
+    #  - the mutated observations include the own base's count (which can include reads from an allele with that base). Their total only matters relative to the pseudocounts, min_fraction and shm_target_spread
+    #    in recombinator get_pbfreqs(), since get_pbfreqs() uses only the targets' ratios.
+    #  - the own base's entry is set to the source base's count, but its value doesn't matter, since get_pbfreqs() zeroes the naive base.
+    #  - positions where either base isn't ACGT, or that are past the end of either sequence, are left unchanged.
+    #  - <substitution_counts> defaults to get_substitution_counts(<counts>, <source_seq>).
     if substitution_counts is None:
         substitution_counts = get_substitution_counts(counts, source_seq)
     new_counts = {}
@@ -113,12 +118,14 @@ def convert_counts_at_differing_positions(counts, source_seq, own_seq, substitut
 
 # ----------------------------------------------------------------------------------------
 def align_counts_to_own_seq(counts, source_seq, own_seq, substitution_counts, align_same_length=False):
-    # <counts> are indexed by <source_seq>'s positions: return them indexed by <own_seq>'s, mapped through a pairwise alignment of the two germline sequences, so an indel between
-    # them (e.g. in an indel'd new allele) doesn't shift every later position. Also returns the source base at each of <own_seq>'s positions (N where <own_seq> has a base that
-    # <source_seq> lacks), for convert_counts_at_differing_positions(). A position that <source_seq> lacks has no counts of its own, so it gets the source gene's substitution
-    # fractions from its own base (see get_target_fractions()), scaled to the source gene's mean number of mutated observations per position. Positions that only <source_seq> has are dropped.
-    # Sequences of the same length aren't aligned unless <align_same_length> is set (positions are taken to line up), since for alleles of one gene that's nearly always right and saves running
-    # mafft (it would miss two indels that offset each other). E.g. mafft puts no gaps in any of the 1871 pairs of same-length alleles in partis's human igh v germline set.
+    # Return <counts> re-indexed from <source_seq>'s positions to <own_seq>'s, and the source germline base at each of <own_seq>'s positions (N where <source_seq> has no base there), for passing to
+    # convert_counts_at_differing_positions().
+    # If the two sequences have the same length and <align_same_length> isn't set, positions are taken to line up, and <counts> and <source_seq> are returned unchanged. For alleles of one gene that's nearly
+    # always right, and it saves running mafft (it misses two indels that offset each other): e.g. mafft puts no gaps in any of the 1871 pairs of same-length alleles in partis's human igh v germline set.
+    # Otherwise the two sequences are aligned with mafft, and positions are mapped through the alignment, so an indel between them (e.g. in an indel'd new allele) doesn't shift every later position:
+    #  - a position present in both sequences gets the counts of the source position it's aligned to
+    #  - a position present only in <own_seq> has no observed counts, so it gets the source gene's pooled fractions from its own base (see get_target_fractions()), times the source gene's mean number of mutated observations per position
+    #  - a position present only in <source_seq> is dropped
     if len(source_seq) == len(own_seq) and not align_same_length:
         return counts, source_seq
     mutated_per_pos = [sum(pcounts[n] for n in utils.nukes if n != source_seq[pos]) for pos, pcounts in counts.items() if pos < len(source_seq) and source_seq[pos] in utils.nukes]
