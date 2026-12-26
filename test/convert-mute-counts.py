@@ -169,7 +169,12 @@ def recombinator_checks(workdir):
         template_counts, _ = paramutils.read_mute_counts(pdir, TEMPLATE, 'igh')
         reco = new_reco(pdir, SEQS, 'a')
         reco_own = reco.get_mute_counts(OTHER)
-        reco_new = reco.get_mute_counts(NEW)
+        out_simgl = io.StringIO()
+        with contextlib.redirect_stdout(out_simgl):
+            reco_new = reco.get_mute_counts(NEW)
+        own_freqs, template_freqs = reco.get_mute_freqs(OTHER), paramutils.read_mute_freqs_with_weights(pdir, [TEMPLATE])
+        reco.get_mute_counts(TEMPLATE)
+        emptysuffix_order = reco.order_per_base_extra_genes(TEMPLATE + '+', [OTHER, TEMPLATE])  # empty '+' suffix
         order = reco.order_per_base_extra_genes(NEW, [OTHER, TEMPLATE])
         hashed_order = reco.order_per_base_extra_genes(TEMPLATE + '+' + utils.uidhashstr('xyz'), [OTHER, TEMPLATE])
         malformed_order = reco.order_per_base_extra_genes(NEW + '+G2T', [OTHER, TEMPLATE])  # two '+'s, which split_inferred_allele_name() can't parse
@@ -190,6 +195,9 @@ def recombinator_checks(workdir):
         except Exception as err:
             raised = 'no mute-freqs file' in str(err)
     passed.append(check('gene with its own counts: unchanged', reco_own == own_counts, ''))
+    passed.append(check('gene with enough counts of its own: mute freqs from only its own file', own_freqs == paramutils.read_mute_freqs_with_weights(pdir, [OTHER]) and reco.get_mute_freqs(TEMPLATE) == template_freqs, ''))
+    passed.append(check('source gene only in the simulation germline set: that sequence, no warning', 'no germline sequence for' not in out_simgl.getvalue(), ''))
+    passed.append(check('new allele name with an empty \'+\' suffix: count order, no crash', emptysuffix_order == [OTHER, TEMPLATE], str(emptysuffix_order)))
     passed.append(check('new allele: template first, although another allele has more counts', order == [TEMPLATE, OTHER], str(order)))
     passed.append(check('hashed new allele name: template first', hashed_order == [TEMPLATE, OTHER], str(hashed_order)))
     passed.append(check('malformed new allele name: count order, no crash', malformed_order == [OTHER, TEMPLATE], str(malformed_order)))
@@ -212,6 +220,12 @@ def recombinator_checks(workdir):
         order_few = reco_few.order_per_base_extra_genes(NEW, [OTHER, TEMPLATE])
         order_missing = reco_few.order_per_base_extra_genes(NEW, [OTHER])
     passed.append(check('template with too few counts: count order', order_few == [OTHER, TEMPLATE], str(order_few)))
+    pdir_min = workdir + '/params-min'
+    write_parameter_dir(pdir_min, {TEMPLATE : FakeArgs().min_observations_per_gene, OTHER : 200})  # template at exactly min_observations_per_gene
+    with contextlib.redirect_stdout(io.StringIO()):
+        reco_min = new_reco(pdir_min, SEQS, 'j')
+        order_min = reco_min.order_per_base_extra_genes(NEW, [OTHER, TEMPLATE])
+    passed.append(check('template with exactly min_observations_per_gene counts: template first', order_min == [TEMPLATE, OTHER], str(order_min)))
     passed.append(check('template not among the replacement genes: not added', order_missing == [OTHER], str(order_missing)))
     aligned_pairs = []
     def recording_align(seq1, seq2):  # records the call, and returns the sequences unaligned (they're the same length here)
@@ -234,7 +248,7 @@ def recombinator_checks(workdir):
         reco_tied = new_reco(pdir_tied, SEQS, 'g')
         tied_order = reco_tied.order_per_base_extra_genes('IGHV3-23*06', list(reversed(tied_genes)) + ['IGHV3-23*07'])  # not a new allele; IGHV3-23*07 isn't in the gene-probs files (0 counts)
     passed.append(check('count order: equal counts ordered by name, zero-count genes last', tied_order == tied_genes + ['IGHV3-23*07'], str(tied_order)))
-    del reco, reco_nogl, reco_pgl, reco_few, reco_nopb, reco_tied, reco_nonallele, reco_allele  # so Recombinator.__del__() removes their (empty) workdirs before the caller removes <workdir>
+    del reco, reco_nogl, reco_pgl, reco_few, reco_nopb, reco_tied, reco_nonallele, reco_allele, reco_min  # so Recombinator.__del__() removes their (empty) workdirs before the caller removes <workdir>
     return passed
 
 # ----------------------------------------------------------------------------------------

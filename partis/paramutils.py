@@ -43,7 +43,7 @@ def read_mute_counts(indir, gene, locus, extra_genes=None, debug=False):  # NOTE
 
     # ----------------------------------------------------------------------------------------
     if extra_genes is not None:  # I don't want to fix it cause it'd be kinda hard, and also I don't think it ever happens under normal circumstances -- it's only called with this arg from simulation, in which case you should always have parameters for the gene you're asking for
-        print('%s Reading per-base mutation counts for genes (%s) in addition to the desired one (%s), since it has none of its own. At positions where the genes\' germline bases differ, simulation converts them (paramutils.convert_counts_at_differing_positions()), but they\'re still another gene\'s counts.' % (utils.color('red', 'warning'), utils.color_genes(extra_genes), utils.color_gene(gene)))
+        print('%s Reading per-base mutation counts for genes (%s) in addition to the desired one (%s), since it has none of its own. At positions where the genes\' germline bases differ, simulation converts them (paramutils.convert_counts_for_own_seq()), but they\'re still another gene\'s counts.' % (utils.color('red', 'warning'), utils.color_genes(extra_genes), utils.color_gene(gene)))
         print('   This should only happen if you\'re doing something weird, probably running simulation asking for genes for which you don\'t have parameters (e.g. new alleles).')
         print('   If this is the case and you only care that it doesn\'t crash, and not that the mutation model is particularly accurate, this is fine.')
     if gene == glutils.dummy_d_genes[locus]:
