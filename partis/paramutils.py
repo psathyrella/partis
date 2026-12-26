@@ -21,7 +21,7 @@ def simplify_state_name(state_name):
         return state_name
 
 # ----------------------------------------------------------------------------------------
-def read_mute_counts(indir, gene, locus, extra_genes=None, debug=False):  # NOTE I'm adding the <extra_genes> arg in a hackish way because i need this to not crash in one specific instance (running bin/test-germline-inference.py) where the file for <gene> doesn't exist, but I don't remember/understand how this fcn and the following function work well enough to do this more sensibly
+def read_mute_counts(indir, gene, locus, extra_genes=None, return_source_gene=False, debug=False):  # if <return_source_gene>, also return the gene whose file the counts came from (None if none)  # NOTE I'm adding the <extra_genes> arg in a hackish way because i need this to not crash in one specific instance (running bin/test-germline-inference.py) where the file for <gene> doesn't exist, but I don't remember/understand how this fcn and the following function work well enough to do this more sensibly
     # NOTE also that this new hack that allows a different gene's counts to be used might break something later on if the genes have different lengths? I have no idea
     # ----------------------------------------------------------------------------------------
     def read_single_file(gtmp):
@@ -45,7 +45,7 @@ def read_mute_counts(indir, gene, locus, extra_genes=None, debug=False):  # NOTE
         print('   This should only happen if you\'re doing something weird, probably running simulation asking for genes for which you don\'t have parameters.')
         print('   If this is the case and you only care that it doesn\'t crash, and not that the mutation model is particularly accurate, this is fine.')
     if gene == glutils.dummy_d_genes[locus]:
-        return {}
+        return ({}, None) if return_source_gene else {}
 
     if extra_genes is None:
         approved_genes = [gene]
@@ -53,10 +53,14 @@ def read_mute_counts(indir, gene, locus, extra_genes=None, debug=False):  # NOTE
         assert gene not in extra_genes
         approved_genes = [gene] + extra_genes
 
+    source_gene = None
     for gtmp in approved_genes:
         observed_counts = read_single_file(gtmp)
         if observed_counts is not None:  # HACK this just uses the first one that's there (in the vast majority of cases it'll just be <gene> -- i think the only way it can be missing is if you hard code a specific gene (e.g. in bin/test-germline-inference.py) and it isn't in the parameter directory you passed
+            source_gene = gtmp
             break
+    if return_source_gene:
+        return observed_counts, source_gene
     return observed_counts  # raw per-{ACGT} counts for each position, summed over genes ("raw" as in not a weighted average over a bunch of genes as in read_mute_freqs_with_weights())
 
 # ----------------------------------------------------------------------------------------
