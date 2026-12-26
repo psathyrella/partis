@@ -740,7 +740,8 @@ def split_inferred_allele_name(gene_name, debug=False):
             mutstrs = None
         else:
             mutstrs = mutstrs.split('.')
-    elif sub_version == 'x' or (sub_version is not None and len(sub_version) > 4):  # partis indel'd alleles (genes without a sub version, e.g. IGHJ6*02_xyz, go on to the '_' case)
+    # partis indel'd alleles (genes without a sub version, e.g. IGHJ6*02_xyz, go on to the '_' case)
+    elif sub_version == 'x' or (sub_version is not None and len(sub_version) > 4):
         method = 'partis'
         template_name = gene_name
         mutstrs = None

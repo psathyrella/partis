@@ -213,6 +213,20 @@ def recombinator_checks(workdir):
         order_missing = reco_few.order_per_base_extra_genes(NEW, [OTHER])
     passed.append(check('template with too few counts: count order', order_few == [OTHER, TEMPLATE], str(order_few)))
     passed.append(check('template not among the replacement genes: not added', order_missing == [OTHER], str(order_missing)))
+    aligned_pairs = []
+    def recording_align(seq1, seq2):  # records the call, and returns the sequences unaligned (they're the same length here)
+        aligned_pairs.append((seq1, seq2))
+        return seq1, seq2
+    real_align, utils.align_seqs = utils.align_seqs, recording_align
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            reco_nonallele = new_reco(pdir, dict(SEQS, **{'IGHV1-2*02' : 'ACCGT'}), 'h')  # no allele in the parameter dir, so it reads another gene's counts (same length)
+            nonallele_counts = reco_nonallele.get_mute_counts('IGHV1-2*02')
+            reco_allele = new_reco(pdir, SEQS, 'i')
+            reco_allele.get_mute_counts(NEW)  # same length, and its source is an allele
+    finally:
+        utils.align_seqs = real_align
+    passed.append(check('source gene not an allele: aligned although the same length; allele: not aligned', aligned_pairs == [('ACCGT', SEQS[OTHER])] and len(nonallele_counts) == len(SEQS[OTHER]), str(aligned_pairs)))
     pdir_tied = workdir + '/params-tied'
     tied_genes = ['IGHV3-23*0%d' % i for i in [1, 2, 3, 4, 5]]  # five, so that set order (which changes between runs) only matches name order by chance one time in 120
     write_parameter_dir(pdir_tied, {g : 100 for g in tied_genes})
@@ -220,7 +234,7 @@ def recombinator_checks(workdir):
         reco_tied = new_reco(pdir_tied, SEQS, 'g')
         tied_order = reco_tied.order_per_base_extra_genes('IGHV3-23*06', list(reversed(tied_genes)) + ['IGHV3-23*07'])  # not a new allele; IGHV3-23*07 isn't in the gene-probs files (0 counts)
     passed.append(check('count order: equal counts ordered by name, zero-count genes last', tied_order == tied_genes + ['IGHV3-23*07'], str(tied_order)))
-    del reco, reco_nogl, reco_pgl, reco_few, reco_nopb, reco_tied  # so Recombinator.__del__() removes their (empty) workdirs before the caller removes <workdir>
+    del reco, reco_nogl, reco_pgl, reco_few, reco_nopb, reco_tied, reco_nonallele, reco_allele  # so Recombinator.__del__() removes their (empty) workdirs before the caller removes <workdir>
     return passed
 
 # ----------------------------------------------------------------------------------------

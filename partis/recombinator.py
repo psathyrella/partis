@@ -185,7 +185,8 @@ class Recombinator(object):
             if source_gene != gene:
                 own_seq = self.glfo['seqs'][utils.get_region(gene)][gene]
                 source_seq = self.get_source_germline_seq(source_gene, self.all_mute_counts[gene])
-                self.all_mute_counts[gene] = paramutils.convert_counts_for_own_seq(self.all_mute_counts[gene], source_seq, own_seq)  # if their lengths differ, aligns the two germlines (with mafft), so an indel between them doesn't shift the counts
+                # aligns the two germlines (with mafft) if their lengths differ, or if the source gene isn't an allele of <gene> (e.g. from find_replacement_genes()'s 'all' list), so an indel between them doesn't shift the counts
+                self.all_mute_counts[gene] = paramutils.convert_counts_for_own_seq(self.all_mute_counts[gene], source_seq, own_seq, align_same_length=not utils.are_alleles(gene, source_gene))
 
     # ----------------------------------------------------------------------------------------
     def get_overall_gene_counts(self):  # counts from the shm parameter dir's gene-probs files, read once

@@ -104,7 +104,7 @@ def convert_counts_at_differing_positions(counts, source_seq, own_seq, substitut
     # At a position where the two germline bases differ, the source base's count is mostly the source gene's unmutated reads, not mutations to that base, so left as is, almost every mutation
     # there would go back to the source base. So there, divide the position's mutated observations among the own base's targets by the source gene's own substitution fractions from the own base
     # (pooled over its positions with that germline base). <n_mutated> includes the own base's count (which can include reads from an allele with that base); it only matters relative to the pseudocounts,
-    # min_fraction and shm_target_spread in recombinator get_pbfreqs(), since only the targets' ratios are used. The own base keeps the source base's count (get_pbfreqs() zeroes the naive base anyway).
+    # min_fraction and shm_target_spread in recombinator get_pbfreqs(), since only the targets' ratios are used. The own base's entry is set to the source base's count, but its value doesn't matter, since get_pbfreqs() zeroes the naive base.
     # Positions where either base isn't ACGT, or that are past the end of either sequence, are unchanged. <counts>, <source_seq> and <own_seq> must be indexed by the same positions (see
     # align_counts_to_own_seq()). <substitution_counts> defaults to those of <counts> and <source_seq>.
     if substitution_counts is None:
@@ -122,13 +122,14 @@ def convert_counts_at_differing_positions(counts, source_seq, own_seq, substitut
     return new_counts
 
 # ----------------------------------------------------------------------------------------
-def align_counts_to_own_seq(counts, source_seq, own_seq, substitution_counts):
+def align_counts_to_own_seq(counts, source_seq, own_seq, substitution_counts, align_same_length=False):
     # <counts> are indexed by <source_seq>'s positions: return them indexed by <own_seq>'s, mapped through a pairwise alignment of the two germline sequences, so an indel between
     # them (e.g. in an indel'd new allele) doesn't shift every later position. Also returns the source base at each of <own_seq>'s positions (N where <own_seq> has a base that
     # <source_seq> lacks), for convert_counts_at_differing_positions(). A position that <source_seq> lacks has no counts of its own, so it gets the source gene's substitution
     # fractions from its own base (see get_target_fractions()), scaled to the source gene's mean number of mutated observations per position. Positions that only <source_seq> has are dropped.
-    # Sequences of the same length aren't aligned (positions are taken to line up), since that's nearly always right and saves running mafft (it would miss two indels that offset each other).
-    if len(source_seq) == len(own_seq):
+    # Sequences of the same length aren't aligned unless <align_same_length> is set (positions are taken to line up), since for alleles of one gene that's nearly always right and saves running
+    # mafft (it would miss two indels that offset each other). E.g. mafft puts no gaps in any of the 1871 pairs of same-length alleles in partis's human igh v germline set.
+    if len(source_seq) == len(own_seq) and not align_same_length:
         return counts, source_seq
     mutated_per_pos = [sum(pcounts[n] for n in utils.nukes if n != source_seq[pos]) for pos, pcounts in counts.items() if pos < len(source_seq) and source_seq[pos] in utils.nukes]
     mean_n_mutated = sum(mutated_per_pos) / float(len(mutated_per_pos)) if len(mutated_per_pos) > 0 else 0.
@@ -159,9 +160,9 @@ def align_counts_to_own_seq(counts, source_seq, own_seq, substitution_counts):
     return new_counts, ''.join(mapped_source_bases)
 
 # ----------------------------------------------------------------------------------------
-def convert_counts_for_own_seq(counts, source_seq, own_seq):  # per-base counts from <source_seq>'s gene, for a gene with germline <own_seq> that has none of its own: aligned to <own_seq>'s positions, then converted where the germline bases differ
+def convert_counts_for_own_seq(counts, source_seq, own_seq, align_same_length=False):  # per-base counts from <source_seq>'s gene, for a gene with germline <own_seq> that has none of its own: aligned to <own_seq>'s positions, then converted where the germline bases differ
     substitution_counts = get_substitution_counts(counts, source_seq)
-    aligned_counts, mapped_source_seq = align_counts_to_own_seq(counts, source_seq, own_seq, substitution_counts)
+    aligned_counts, mapped_source_seq = align_counts_to_own_seq(counts, source_seq, own_seq, substitution_counts, align_same_length=align_same_length)
     return convert_counts_at_differing_positions(aligned_counts, mapped_source_seq, own_seq, substitution_counts=substitution_counts)
 
 # ----------------------------------------------------------------------------------------
