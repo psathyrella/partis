@@ -3401,7 +3401,18 @@ def remove_all_implicit_info(line):
 
 # ----------------------------------------------------------------------------------------
 def get_non_implicit_copy(line):  # return a deep copy of <line> with only non-implicit info
-    return {col : copy.deepcopy(line[col]) for col in line if col not in implicit_linekeys}
+    scalar_types = {str, int, float, bool, type(None)}
+    result = {}
+    for col, value in line.items():
+        if col in implicit_linekeys:
+            continue
+        if type(value) in scalar_types:
+            result[col] = value
+        elif type(value) is list and all(type(item) in scalar_types for item in value):
+            result[col] = value[:]
+        else:
+            result[col] = copy.deepcopy(value)
+    return result
 
 # ----------------------------------------------------------------------------------------
 def get_full_copy(line, glfo):  # NOTE this doesn't really make much sense (see next [commented] fcn), it's a placeholder til i get around to writing a cp fcn that avoids so many deepcopy() calls
