@@ -7636,14 +7636,15 @@ def read_vsearch_search_file(fname, userfields, seqdict, glfo, region, get_annot
 
     # for each query, keep only the matches (genes) with the best id/score, in the order vsearch wrote them (vsearch writes one line per accepted target, so with a large --maxaccepts most lines are worse matches, and keeping them all costs a lot of time and memory)
     iquery, itarget, iids, icaln, iqilo, iqihi, itilo, itihi = [userfields.index(f) for f in ['query', 'target', 'ids', 'caln', 'qilo', 'qihi', 'tilo', 'tihi']]
-    query_info, best_scores = {}, {}
+    query_info = {}
     with open(fname) as alnfile:
         reader = csv.reader(alnfile, delimiter=str('\t'))  # NOTE start/end positions are 1-indexed
         for line in reader:  # NOTE similarity to waterer.read_query()
             if len(line) == 0:
                 continue
             query, score = line[iquery], int(line[iids])
-            if query in best_scores and score < best_scores[query]:
+            best_score = query_info[query][0]['ids'] if query in query_info else None
+            if best_score is not None and score < best_score:
                 continue
             matchfo = {
                 'ids' : score,
@@ -7652,8 +7653,7 @@ def read_vsearch_search_file(fname, userfields, seqdict, glfo, region, get_annot
                 'qrbounds' : (int(line[iqilo]) - 1, int(line[iqihi])),
                 'glbounds' : (int(line[itilo]) - 1, int(line[itihi])),
             }
-            if query not in best_scores or score > best_scores[query]:
-                best_scores[query] = score
+            if best_score is None or score > best_score:
                 query_info[query] = [matchfo]
             else:  # note that a surprisingly large number of targets give the same score, and you seem to get a little closer to what sw does if you sort alphabetically, but in the end it doesn't/shouldn't matter
                 query_info[query].append(matchfo)
