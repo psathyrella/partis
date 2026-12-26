@@ -21,7 +21,8 @@ def simplify_state_name(state_name):
         return state_name
 
 # ----------------------------------------------------------------------------------------
-def read_mute_counts(indir, gene, locus, extra_genes=None, return_source_gene=False, debug=False):  # if <return_source_gene>, also return the gene whose file the counts came from (None if none)  # NOTE I'm adding the <extra_genes> arg in a hackish way because i need this to not crash in one specific instance (running bin/test-germline-inference.py) where the file for <gene> doesn't exist, but I don't remember/understand how this fcn and the following function work well enough to do this more sensibly
+# returns (counts, source_gene), where <source_gene> is the gene whose file the counts came from (<gene> unless <extra_genes> are needed)
+def read_mute_counts(indir, gene, locus, extra_genes=None, debug=False):  # NOTE I'm adding the <extra_genes> arg in a hackish way because i need this to not crash in one specific instance (running bin/test-germline-inference.py) where the file for <gene> doesn't exist, but I don't remember/understand how this fcn and the following function work well enough to do this more sensibly
     # NOTE also that this new hack that allows a different gene's counts to be used might break something later on if the genes have different lengths? I have no idea
     # ----------------------------------------------------------------------------------------
     def read_single_file(gtmp):
@@ -44,8 +45,9 @@ def read_mute_counts(indir, gene, locus, extra_genes=None, return_source_gene=Fa
         print('%s Reading per-base mutation counts for genes (%s) in addition to the desired one (%s), which doesn\'t really make sense, since the counts will be wrong at the positions at which the genes differ.' % (utils.color('red', 'warning'), utils.color_genes(extra_genes), utils.color_gene(gene)))
         print('   This should only happen if you\'re doing something weird, probably running simulation asking for genes for which you don\'t have parameters.')
         print('   If this is the case and you only care that it doesn\'t crash, and not that the mutation model is particularly accurate, this is fine.')
+        # NOTE simulation now converts the counts at positions where the two genes' germline bases differ (convert_counts_at_differing_positions())
     if gene == glutils.dummy_d_genes[locus]:
-        return ({}, None) if return_source_gene else {}
+        return {}, gene
 
     if extra_genes is None:
         approved_genes = [gene]
@@ -53,15 +55,57 @@ def read_mute_counts(indir, gene, locus, extra_genes=None, return_source_gene=Fa
         assert gene not in extra_genes
         approved_genes = [gene] + extra_genes
 
-    source_gene = None
+    observed_counts, source_gene = None, None
     for gtmp in approved_genes:
         observed_counts = read_single_file(gtmp)
         if observed_counts is not None:  # HACK this just uses the first one that's there (in the vast majority of cases it'll just be <gene> -- i think the only way it can be missing is if you hard code a specific gene (e.g. in bin/test-germline-inference.py) and it isn't in the parameter directory you passed
             source_gene = gtmp
             break
-    if return_source_gene:
-        return observed_counts, source_gene
-    return observed_counts  # raw per-{ACGT} counts for each position, summed over genes ("raw" as in not a weighted average over a bunch of genes as in read_mute_freqs_with_weights())
+    assert observed_counts is not None, 'no mute-freqs file in %s for any of %s' % (indir, ' '.join(approved_genes))
+    return observed_counts, source_gene  # raw per-{ACGT} counts for each position, summed over genes ("raw" as in not a weighted average over a bunch of genes as in read_mute_freqs_with_weights())
+
+# ----------------------------------------------------------------------------------------
+min_substitution_counts = 10  # below this many observed substitutions from a base, convert_counts_at_differing_positions() spreads that base's mutations evenly over the three targets
+
+# ----------------------------------------------------------------------------------------
+def get_substitution_counts(counts, germline_seq):  # substitution counts [from base][to base] pooled over positions: at each position with an ACGT germline base, every count of another base is a substitution from it
+    substitution_counts = {n : {t : 0 for t in utils.nukes} for n in utils.nukes}
+    for pos, pcounts in counts.items():
+        germline_base = germline_seq[pos] if pos < len(germline_seq) else None
+        if germline_base not in utils.nukes:
+            continue
+        for target in utils.nukes:
+            if target != germline_base:
+                substitution_counts[germline_base][target] += pcounts[target]
+    return substitution_counts
+
+# ----------------------------------------------------------------------------------------
+def get_target_fractions(substitution_counts, from_base, min_counts=min_substitution_counts):  # fraction of substitutions from <from_base> going to each base (0 for <from_base> itself), uniform over the other three if there are fewer than <min_counts>
+    n_total = sum(substitution_counts[from_base].values())  # the <from_base> entry is always 0
+    if n_total < min_counts:
+        return {t : 0. if t == from_base else 1. / 3 for t in utils.nukes}
+    return {t : substitution_counts[from_base][t] / float(n_total) for t in utils.nukes}
+
+# ----------------------------------------------------------------------------------------
+def convert_counts_at_differing_positions(counts, source_seq, own_seq, min_counts=min_substitution_counts):
+    # <counts> are per-base counts from <source_seq>'s gene, to be used for a gene with germline <own_seq> (e.g. a new allele that has no counts of its own, using its template's).
+    # At a position where the two germline bases differ, the source base's count is mostly the source gene's unmutated reads, not mutations to that base, so left as is, almost every mutation
+    # there would go back to the source base. So there, divide the position's mutated observations among the own base's targets by the source gene's own substitution fractions from the own base
+    # (pooled over its positions with that germline base). <n_mutated> includes the own base's count (which can include reads from an allele with that base); it only matters relative to the pseudocounts,
+    # min_fraction and shm_target_spread in recombinator get_pbfreqs(), since only the targets' ratios are used. The own base keeps the source base's count (get_pbfreqs() zeroes the naive base anyway).
+    # Positions where either base isn't ACGT, or that are past the end of either sequence, are unchanged.
+    substitution_counts = get_substitution_counts(counts, source_seq)
+    new_counts = {}
+    for pos, pcounts in counts.items():
+        source_base = source_seq[pos] if pos < len(source_seq) else None
+        own_base = own_seq[pos] if pos < len(own_seq) else None
+        if source_base not in utils.nukes or own_base not in utils.nukes or source_base == own_base:
+            new_counts[pos] = pcounts
+            continue
+        n_mutated = sum(pcounts[n] for n in utils.nukes if n != source_base)
+        fractions = get_target_fractions(substitution_counts, own_base, min_counts=min_counts)
+        new_counts[pos] = {t : pcounts[source_base] if t == own_base else n_mutated * fractions[t] for t in utils.nukes}
+    return new_counts
 
 # ----------------------------------------------------------------------------------------
 def read_mute_freqs_with_weights(indir, approved_genes, overall_mute_freq=None, debug=False):  # it would be nice to eventually align the genes before combining
