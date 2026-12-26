@@ -70,16 +70,6 @@ def read_mute_counts(indir, gene, locus, extra_genes=None, debug=False):  # NOTE
 min_substitution_counts = 10  # below this many observed substitutions from a base, its mutations are spread evenly over the three targets (with fewer, each single count moves a target's fraction by more than 0.1, so the measured fractions are mostly noise)
 
 # ----------------------------------------------------------------------------------------
-def get_most_counted_seq(counts):  # the most-counted base at each position (N at positions missing from <counts> or with no counts), as a stand-in germline sequence when there's no germline sequence for the gene the counts are from (assumes fewer than half its reads are mutated at each position)
-    def most_counted_base(pos):
-        if pos not in counts or sum(counts[pos].values()) == 0:
-            return utils.ambig_base
-        return max(utils.nukes, key=lambda n: counts[pos][n])
-    if len(counts) == 0:
-        return ''
-    return ''.join(most_counted_base(p) for p in range(max(counts) + 1))
-
-# ----------------------------------------------------------------------------------------
 def get_substitution_counts(counts, germline_seq):  # substitution counts [from base][to base] pooled over positions: at each position with an ACGT germline base, every count of another base is a substitution from it
     substitution_counts = {n : {t : 0 for t in utils.nukes} for n in utils.nukes}
     for pos, pcounts in counts.items():

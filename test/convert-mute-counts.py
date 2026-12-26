@@ -1,6 +1,6 @@
 #!/usr/bin/env python
-# Checks how simulation handles a gene with no per-base mutation counts of its own (e.g. a new allele): paramutils.convert_counts_at_differing_positions(),
-# align_counts_to_own_seq() and get_most_counted_seq() on hand-built counts, and recombinator.Recombinator.get_mute_counts() and order_per_base_extra_genes() on a small
+# Checks how simulation handles a gene with no per-base mutation counts of its own (e.g. a new allele): paramutils.convert_counts_at_differing_positions()
+# and align_counts_to_own_seq() on hand-built counts, and recombinator.Recombinator.get_mute_counts() and order_per_base_extra_genes() on a small
 # hand-built parameter dir (which gene's counts it reads, and that a gene with its own counts gets them unchanged). Builds everything itself rather than running partis,
 # so it takes a few seconds and needs no partis binaries, only mafft (for the alignments).
 #   ./test/convert-mute-counts.py
@@ -61,11 +61,6 @@ def conversion_checks():
     few_counts = {0 : {'A' : 1, 'C' : 1, 'G' : 997, 'T' : 1}, 1 : {'A' : 990, 'C' : 1, 'G' : 1, 'T' : 1}}
     new_few = paramutils.convert_counts_at_differing_positions(few_counts, 'GA', 'GG')
     passed.append(check('below min_substitution_counts: mutations spread evenly over the targets', close(new_few[1], {'A' : 1., 'C' : 1., 'G' : 990, 'T' : 1.}), str(new_few[1])))
-    most_counted = paramutils.get_most_counted_seq({0 : {'A' : 9, 'C' : 1, 'G' : 0, 'T' : 0}, 2 : {'A' : 0, 'C' : 0, 'G' : 1, 'T' : 8}})
-    passed.append(check('most-counted sequence, N where a position is missing', most_counted == 'ANT', most_counted))
-    passed.append(check('most-counted sequence of no counts is empty', paramutils.get_most_counted_seq({}) == '', ''))
-    zero_counted = paramutils.get_most_counted_seq({0 : {'A' : 9, 'C' : 1, 'G' : 0, 'T' : 0}, 1 : {'A' : 0, 'C' : 0, 'G' : 0, 'T' : 0}})
-    passed.append(check('most-counted sequence, N where a position has no counts', zero_counted == 'AN', zero_counted))
     return passed
 
 # ----------------------------------------------------------------------------------------
@@ -185,7 +180,11 @@ def recombinator_checks(workdir):
         nopb_counts = reco_nopb.get_mute_counts(TEMPLATE + '+C2A')  # no file of its own, no template counts read
         dummy_counts, dummy_source = paramutils.read_mute_counts(pdir, glutils.dummy_d_genes['igk'], 'igk')
         reco_nogl = new_reco(pdir, {NEW : SEQS[NEW]}, 'b')  # source gene in neither germline set
-        nogl_new = reco_nogl.get_mute_counts(NEW)
+        try:
+            reco_nogl.get_mute_counts(NEW)
+            nogl_raised = False
+        except Exception as err:
+            nogl_raised = 'no germline sequence for' in str(err)
         reco_pgl = new_reco(pdir, dict(SEQS, **{TEMPLATE : 'CACGT'}), 'f')  # simulation germline set disagrees with the parameter dir's about the template...
         reco_pgl.parameter_dir_glfos['igh'] = {'seqs' : {'v' : {TEMPLATE : SEQS[TEMPLATE]}, 'd' : {}, 'j' : {}}}  # ...which wins, since it's what the counts were computed against
         pgl_new = reco_pgl.get_mute_counts(NEW)
@@ -210,7 +209,7 @@ def recombinator_checks(workdir):
     passed.append(check('new allele: template\'s counts at positions where the bases agree', all(reco_new[p] == template_counts[p] for p in [0, 2, 3, 4]), ''))
     # position 1 (template A, new C): the template's 150 mutated observations there (C 40, G 50, T 60), divided by its fractions from C (position 2: A 30, G 50, T 60, of 140)
     passed.append(check('new allele: converted where they differ (position 1)', close(reco_new[1], {'A' : 150 * 30 / 140., 'C' : 900, 'G' : 150 * 50 / 140., 'T' : 150 * 60 / 140.}), str(reco_new[1])))
-    passed.append(check('no germline sequence for the source gene: most-counted base used, with a warning', nogl_new == reco_new and 'no germline sequence for' in out.getvalue(), ''))
+    passed.append(check('no germline sequence for the source gene: raises', nogl_raised, ''))
     passed.append(check('parameter dir germline set used over the simulation\'s', pgl_new == reco_new, ''))
     passed.append(check('no mute-freqs file for the gene or any extra gene: raises', raised, ''))
     pdir_few = workdir + '/params-few'
@@ -253,7 +252,7 @@ def recombinator_checks(workdir):
 
 # ----------------------------------------------------------------------------------------
 if __name__ == '__main__':
-    print('  convert_counts_at_differing_positions() and get_most_counted_seq():')
+    print('  convert_counts_at_differing_positions():')
     passed = conversion_checks()
     print('  align_counts_to_own_seq() and convert_counts_for_own_seq():')
     passed += alignment_checks()

@@ -184,7 +184,7 @@ class Recombinator(object):
             self.all_mute_counts[gene], source_gene = paramutils.read_mute_counts(self.shm_parameter_dir, gene, utils.get_locus(gene), extra_genes=per_base_extra_genes)
             if source_gene != gene:
                 own_seq = self.glfo['seqs'][utils.get_region(gene)][gene]
-                source_seq = self.get_source_germline_seq(source_gene, self.all_mute_counts[gene])
+                source_seq = self.get_source_germline_seq(source_gene)
                 # aligns the two germlines (with mafft) if their lengths differ, or if the source gene isn't an allele of <gene> (e.g. from find_replacement_genes()'s 'all' list), so an indel between them doesn't shift the counts
                 self.all_mute_counts[gene] = paramutils.convert_counts_for_own_seq(self.all_mute_counts[gene], source_seq, own_seq, align_same_length=not utils.are_alleles(gene, source_gene))
 
@@ -211,9 +211,9 @@ class Recombinator(object):
         return ordered
 
     # ----------------------------------------------------------------------------------------
-    # germline sequence of the gene whose per-base counts <counts> are: from the shm parameter dir's germline set (what the counts were computed against), else the simulation's,
-    # else (with a warning) each position's most-counted base, i.e. assuming fewer than half its reads are mutated there
-    def get_source_germline_seq(self, source_gene, counts):
+    # germline sequence of <source_gene> (whose per-base counts we're using): from the shm parameter dir's germline set (what the counts were computed against), else the simulation's
+    # (a parameter dir written by partis has the sequence of every gene with a mute-freqs file, see ParameterCounter.write())
+    def get_source_germline_seq(self, source_gene):
         locus, region = utils.get_locus(source_gene), utils.get_region(source_gene)
         if locus not in self.parameter_dir_glfos:
             gldir = self.shm_parameter_dir + '/' + glutils.glfo_dir
@@ -221,8 +221,7 @@ class Recombinator(object):
         for tglfo in [self.parameter_dir_glfos[locus], self.glfo]:
             if tglfo is not None and source_gene in tglfo['seqs'][region]:
                 return tglfo['seqs'][region][source_gene]
-        print('  %s no germline sequence for %s in the shm parameter dir or simulation germline set, so using its most-counted base at each position as its germline' % (utils.wrnstr(), utils.color_gene(source_gene)))
-        return paramutils.get_most_counted_seq(counts)
+        raise Exception('no germline sequence for %s (whose per-base mutation counts we\'re using) in either the shm parameter dir\'s germline set (%s) or the simulation\'s' % (source_gene, self.shm_parameter_dir + '/' + glutils.glfo_dir))
 
     # ----------------------------------------------------------------------------------------
     def combine(self, initial_irandom, i_choose_tree=None, i_heavy_event=None):
