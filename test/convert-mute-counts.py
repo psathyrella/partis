@@ -1,8 +1,8 @@
 #!/usr/bin/env python
-# Checks how simulation handles a gene with no per-base mutation counts of its own (e.g. a new allele): paramutils.convert_counts_at_differing_positions() and
-# get_most_counted_seq() on hand-built counts, and recombinator.Recombinator.get_mute_counts() and order_per_base_extra_genes() on a small hand-built parameter dir
-# (which gene's counts it reads, and that a gene with its own counts gets them unchanged). Builds everything itself rather than running partis, so it takes a
-# second and doesn't need binaries.
+# Checks how simulation handles a gene with no per-base mutation counts of its own (e.g. a new allele): paramutils.convert_counts_at_differing_positions(),
+# align_counts_to_own_seq() and get_most_counted_seq() on hand-built counts, and recombinator.Recombinator.get_mute_counts() and order_per_base_extra_genes() on a small
+# hand-built parameter dir (which gene's counts it reads, and that a gene with its own counts gets them unchanged). Builds everything itself rather than running partis,
+# so it takes a few seconds and needs no partis binaries, only mafft (for the alignments).
 #   ./test/convert-mute-counts.py
 from __future__ import absolute_import, division, unicode_literals
 from __future__ import print_function
@@ -38,7 +38,7 @@ def conversion_checks():
         0 : {'A' : 900, 'C' : 10, 'G' : 80, 'T' : 10},  # substitutions from A: C 10, G 80, T 10
         1 : {'A' : 950, 'C' : 20, 'G' : 20, 'T' : 10},  # from A: C 20, G 20, T 10 (pooled with position 0: C 30, G 100, T 20)
         2 : {'A' : 3, 'C' : 990, 'G' : 4, 'T' : 3},  # from C: A 3, G 4, T 3 (10 in total)
-        3 : {'A' : 1, 'C' : 1, 'G' : 997, 'T' : 1},  # from G: 3 in total, below min_substitution_counts
+        3 : {'A' : 2, 'C' : 1, 'G' : 997, 'T' : 0},  # from G: 3 in total, below min_substitution_counts (and uneven, so the uniform fallback differs from the measured fractions)
         4 : {'A' : 5, 'C' : 5, 'G' : 5, 'T' : 985},
         5 : {'A' : 0, 'C' : 0, 'G' : 0, 'T' : 0},
         6 : {'A' : 1, 'C' : 2, 'G' : 3, 'T' : 4},
@@ -54,7 +54,6 @@ def conversion_checks():
     new_counts = paramutils.convert_counts_at_differing_positions(counts, source_seq, own_seq)
     # position 1: own base C, so its targets are A, G, T, with the source gene's fractions from C (A 0.3, G 0.4, T 0.3) times the position's 50 mutated observations (all non-A counts); C keeps A's 950
     passed.append(check('differing position: mutated observations divided by fractions from the own base', close(new_counts[1], {'A' : 15., 'C' : 950, 'G' : 20., 'T' : 15.}), str(new_counts[1])))
-    passed.append(check('differing position: no target gets the source base\'s unmutated count', max(c for n, c in new_counts[1].items() if n != 'C') < 50, ''))
     for pos, label in [(0, 'equal position'), (2, 'equal position'), (3, 'equal position'), (4, 'N in the own sequence'), (5, 'past the end of the source sequence (zero counts)'), (6, 'past the end of both')]:
         passed.append(check('%s (%d): unchanged' % (label, pos), new_counts[pos] == counts[pos], str(new_counts[pos])))
     passed.append(check('same positions as the input', set(new_counts) == set(counts), ''))
@@ -65,6 +64,48 @@ def conversion_checks():
     most_counted = paramutils.get_most_counted_seq({0 : {'A' : 9, 'C' : 1, 'G' : 0, 'T' : 0}, 2 : {'A' : 0, 'C' : 0, 'G' : 1, 'T' : 8}})
     passed.append(check('most-counted sequence, N where a position is missing', most_counted == 'ANT', most_counted))
     passed.append(check('most-counted sequence of no counts is empty', paramutils.get_most_counted_seq({}) == '', ''))
+    zero_counted = paramutils.get_most_counted_seq({0 : {'A' : 9, 'C' : 1, 'G' : 0, 'T' : 0}, 1 : {'A' : 0, 'C' : 0, 'G' : 0, 'T' : 0}})
+    passed.append(check('most-counted sequence, N where a position has no counts', zero_counted == 'AN', zero_counted))
+    return passed
+
+# ----------------------------------------------------------------------------------------
+def alignment_checks():  # align_counts_to_own_seq() and convert_counts_for_own_seq() with an indel between the two germlines (long enough that mafft has one obvious alignment)
+    passed = []
+    source_seq = 'ACGTTGCAAGCTTACGGATCCAGT'
+    ins_seq = source_seq[:10] + 'A' + source_seq[10:]  # own sequence with an extra A between source positions 9 (G) and 10 (C)
+    del_seq = source_seq[:10] + source_seq[11:]  # own sequence without source position 10 (C)
+    counts = {p : {n : (900 if n == b else 10 * (1 + utils.nukes.index(n))) for n in utils.nukes} for p, b in enumerate(source_seq)}  # non-germline A 10, C 20, G 30, T 40
+    for p in counts:
+        counts[p]['pos'] = p  # so the checks can see which source position a count came from (not a base, so the functions below ignore it)
+    subst = paramutils.get_substitution_counts(counts, source_seq)
+    mutated = [sum(counts[p][n] for n in utils.nukes if n != b) for p, b in enumerate(source_seq)]
+    mean_mutated = sum(mutated) / float(len(mutated))
+    with contextlib.redirect_stdout(io.StringIO()):
+        ins_counts, ins_source = paramutils.align_counts_to_own_seq(counts, source_seq, ins_seq, subst)
+        del_counts, del_source = paramutils.align_counts_to_own_seq(counts, source_seq, del_seq, subst)
+        same_counts, same_source = paramutils.align_counts_to_own_seq(counts, source_seq, source_seq, subst)
+        conv_ins = paramutils.convert_counts_for_own_seq(counts, source_seq, ins_seq)
+    passed.append(check('same sequence: counts unchanged', same_counts == counts and same_source == source_seq, ''))
+    def no_align(seq1, seq2):
+        raise Exception('aligned two sequences of the same length')
+    real_align, utils.align_seqs = utils.align_seqs, no_align
+    try:
+        samelen_seq = source_seq[:10] + 'T' + source_seq[11:]  # one substitution
+        samelen_counts, _ = paramutils.align_counts_to_own_seq(counts, source_seq, samelen_seq, subst)
+        not_aligned = samelen_counts == counts
+    except Exception:
+        not_aligned = False
+    finally:
+        utils.align_seqs = real_align
+    passed.append(check('same length: not aligned, positions taken to line up', not_aligned, ''))
+    passed.append(check('insertion: positions before it map to the same source positions', all(ins_counts[p]['pos'] == p for p in range(10)), ''))
+    passed.append(check('insertion: positions after it map one source position back', all(ins_counts[p]['pos'] == p - 1 for p in range(11, len(ins_seq))), ''))
+    fracs = paramutils.get_target_fractions(subst, 'A')
+    passed.append(check('insertion: inserted position gets the pooled fractions from its base, at the mean mutated count', close(ins_counts[10], {t : mean_mutated * fracs[t] for t in utils.nukes}), str(ins_counts[10])))
+    passed.append(check('insertion: source base N at the inserted position', ins_source == source_seq[:10] + 'N' + source_seq[10:], ins_source))
+    passed.append(check('deletion: positions after it map one source position on', all(del_counts[p]['pos'] == p + 1 for p in range(10, len(del_seq))) and all(del_counts[p]['pos'] == p for p in range(10)), ''))
+    passed.append(check('deletion: source base at each own position', del_source == del_seq, del_source))
+    passed.append(check('convert after aligning: equal bases unchanged, inserted position kept', all(conv_ins[p] == ins_counts[p] for p in ins_counts), ''))
     return passed
 
 # ----------------------------------------------------------------------------------------
@@ -140,6 +181,14 @@ def recombinator_checks(workdir):
         dummy_counts, dummy_source = paramutils.read_mute_counts(pdir, glutils.dummy_d_genes['igk'], 'igk')
         reco_nogl = new_reco(pdir, {NEW : SEQS[NEW]}, 'b')  # source gene in neither germline set
         nogl_new = reco_nogl.get_mute_counts(NEW)
+        reco_pgl = new_reco(pdir, dict(SEQS, **{TEMPLATE : 'CACGT'}), 'f')  # simulation germline set disagrees with the parameter dir's about the template...
+        reco_pgl.parameter_dir_glfos['igh'] = {'seqs' : {'v' : {TEMPLATE : SEQS[TEMPLATE]}, 'd' : {}, 'j' : {}}}  # ...which wins, since it's what the counts were computed against
+        pgl_new = reco_pgl.get_mute_counts(NEW)
+        try:
+            paramutils.read_mute_counts(pdir, 'IGHV3-23*05', 'igh', extra_genes=['IGHV3-23*06'])
+            raised = False
+        except Exception as err:
+            raised = 'no mute-freqs file' in str(err)
     passed.append(check('gene with its own counts: unchanged', reco_own == own_counts, ''))
     passed.append(check('new allele: template first, although another allele has more counts', order == [TEMPLATE, OTHER], str(order)))
     passed.append(check('hashed new allele name: template first', hashed_order == [TEMPLATE, OTHER], str(hashed_order)))
@@ -154,12 +203,8 @@ def recombinator_checks(workdir):
     # position 1 (template A, new C): the template's 150 mutated observations there (C 40, G 50, T 60), divided by its fractions from C (position 2: A 30, G 50, T 60, of 140)
     passed.append(check('new allele: converted where they differ (position 1)', close(reco_new[1], {'A' : 150 * 30 / 140., 'C' : 900, 'G' : 150 * 50 / 140., 'T' : 150 * 60 / 140.}), str(reco_new[1])))
     passed.append(check('no germline sequence for the source gene: most-counted base used, with a warning', nogl_new == reco_new and 'no germline sequence for' in out.getvalue(), ''))
-    with contextlib.redirect_stdout(io.StringIO()):
-        reco_len = new_reco(pdir, dict(SEQS, **{NEW : SEQS[NEW] + 'A'}), 'c')  # new allele one base longer than its template
-        out_len = io.StringIO()
-        with contextlib.redirect_stdout(out_len):
-            len_new = reco_len.get_mute_counts(NEW)
-    passed.append(check('different lengths: not converted, with a warning', len_new == template_counts and 'different lengths' in out_len.getvalue(), ''))
+    passed.append(check('parameter dir germline set used over the simulation\'s', pgl_new == reco_new, ''))
+    passed.append(check('no mute-freqs file for the gene or any extra gene: raises', raised, ''))
     pdir_few = workdir + '/params-few'
     write_parameter_dir(pdir_few, {TEMPLATE : 5, OTHER : 200})  # template below min_observations_per_gene
     with contextlib.redirect_stdout(io.StringIO()):
@@ -168,13 +213,22 @@ def recombinator_checks(workdir):
         order_missing = reco_few.order_per_base_extra_genes(NEW, [OTHER])
     passed.append(check('template with too few counts: count order', order_few == [OTHER, TEMPLATE], str(order_few)))
     passed.append(check('template not among the replacement genes: not added', order_missing == [OTHER], str(order_missing)))
-    del reco, reco_nogl, reco_len, reco_few, reco_nopb  # so Recombinator.__del__() removes their (empty) workdirs before the caller removes <workdir>
+    pdir_tied = workdir + '/params-tied'
+    tied_genes = ['IGHV3-23*0%d' % i for i in [1, 2, 3, 4, 5]]  # five, so that set order (which changes between runs) only matches name order by chance one time in 120
+    write_parameter_dir(pdir_tied, {g : 100 for g in tied_genes})
+    with contextlib.redirect_stdout(io.StringIO()):
+        reco_tied = new_reco(pdir_tied, SEQS, 'g')
+        tied_order = reco_tied.order_per_base_extra_genes('IGHV3-23*06', list(reversed(tied_genes)) + ['IGHV3-23*07'])  # not a new allele; IGHV3-23*07 isn't in the gene-probs files (0 counts)
+    passed.append(check('count order: equal counts ordered by name, zero-count genes last', tied_order == tied_genes + ['IGHV3-23*07'], str(tied_order)))
+    del reco, reco_nogl, reco_pgl, reco_few, reco_nopb, reco_tied  # so Recombinator.__del__() removes their (empty) workdirs before the caller removes <workdir>
     return passed
 
 # ----------------------------------------------------------------------------------------
 if __name__ == '__main__':
     print('  convert_counts_at_differing_positions() and get_most_counted_seq():')
     passed = conversion_checks()
+    print('  align_counts_to_own_seq() and convert_counts_for_own_seq():')
+    passed += alignment_checks()
     print('  get_mute_counts() and order_per_base_extra_genes() on a hand-built parameter dir:')
     workdir = tempfile.mkdtemp(prefix='convert-mute-counts-')
     try:

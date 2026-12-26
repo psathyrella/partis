@@ -175,7 +175,7 @@ class Recombinator(object):
                 extra_genes = utils.find_replacement_genes(self.shm_parameter_dir, min_counts=self.args.min_observations_per_gene, gene_name=gene)
 
             self.all_mute_freqs[gene] = paramutils.read_mute_freqs_with_weights(self.shm_parameter_dir, list(set([gene] + extra_genes)))  # NOTE these fcns do quite different things as far as smoothing (see comments elsewhere)
-            if self.args.no_per_base_mutation:  # per-base counts aren't used (and read_mute_counts() now raises if there's no file to read, e.g. with --min-observations-per-gene 0 for a gene without one)
+            if self.args.no_per_base_mutation:  # per-base counts aren't used, and the gene may have no file to read (e.g. with --min-observations-per-gene 0), in which case read_mute_counts() raises
                 self.all_mute_counts[gene] = None
                 return
             per_base_extra_genes = None
@@ -185,10 +185,7 @@ class Recombinator(object):
             if source_gene != gene:
                 own_seq = self.glfo['seqs'][utils.get_region(gene)][gene]
                 source_seq = self.get_source_germline_seq(source_gene, self.all_mute_counts[gene])
-                if len(source_seq) == len(own_seq):
-                    self.all_mute_counts[gene] = paramutils.convert_counts_at_differing_positions(self.all_mute_counts[gene], source_seq, own_seq)
-                else:  # positions don't line up (e.g. an indel'd new allele), so converting by index would be wrong
-                    print('  %s %s and %s (whose per-base counts it uses) have different lengths (%d and %d), so not converting the counts at positions where their germline bases differ' % (utils.wrnstr(), utils.color_gene(gene), utils.color_gene(source_gene), len(own_seq), len(source_seq)))
+                self.all_mute_counts[gene] = paramutils.convert_counts_for_own_seq(self.all_mute_counts[gene], source_seq, own_seq)  # if their lengths differ, aligns the two germlines (with mafft), so an indel between them doesn't shift the counts
 
     # ----------------------------------------------------------------------------------------
     def get_overall_gene_counts(self):  # counts from the shm parameter dir's gene-probs files, read once
