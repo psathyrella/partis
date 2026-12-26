@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 sys.path.insert(1, os.path.dirname(os.path.abspath(__file__)) + '/..')
+from partis import glutils
 from partis import paramutils
 from partis import recombinator
 from partis import utils
@@ -136,7 +137,7 @@ def recombinator_checks(workdir):
         igdiscover_order = reco.order_per_base_extra_genes(TEMPLATE + '_S1098', [OTHER, TEMPLATE])
         reco_nopb = new_reco(pdir, SEQS, 'e', no_per_base_mutation=True)
         nopb_counts = reco_nopb.get_mute_counts(TEMPLATE + '+C2A')  # no file of its own, no template counts read
-        dummy_counts = paramutils.read_mute_counts(pdir, recombinator.glutils.dummy_d_genes['igk'], 'igk')
+        dummy_counts, dummy_source = paramutils.read_mute_counts(pdir, glutils.dummy_d_genes['igk'], 'igk')
         reco_nogl = new_reco(pdir, {NEW : SEQS[NEW]}, 'b')  # source gene in neither germline set
         nogl_new = reco_nogl.get_mute_counts(NEW)
     passed.append(check('gene with its own counts: unchanged', reco_own == own_counts, ''))
@@ -147,7 +148,8 @@ def recombinator_checks(workdir):
     passed.append(check('tigger name (_A1C): template first', tigger_order == [TEMPLATE, OTHER], str(tigger_order)))
     passed.append(check('igdiscover name (_S1098): template first', igdiscover_order == [TEMPLATE, OTHER], str(igdiscover_order)))
     passed.append(check('--no-per-base-mutation: no counts read, no raise', nopb_counts is None, str(nopb_counts)))
-    passed.append(check('light chain dummy d: empty counts, from itself', dummy_counts == ({}, recombinator.glutils.dummy_d_genes['igk']), str(dummy_counts)))
+    passed.append(check('_ name with no sub version (J gene) parses to its template', glutils.get_template_gene('IGHJ5*02_c33t') == 'IGHJ5*02', glutils.get_template_gene('IGHJ5*02_c33t')))
+    passed.append(check('light chain dummy d: empty counts, from itself', dummy_counts == {} and dummy_source == glutils.dummy_d_genes['igk'], '%s %s' % (dummy_counts, dummy_source)))
     passed.append(check('new allele: template\'s counts at positions where the bases agree', all(reco_new[p] == template_counts[p] for p in [0, 2, 3, 4]), ''))
     # position 1 (template A, new C): the template's 150 mutated observations there (C 40, G 50, T 60), divided by its fractions from C (position 2: A 30, G 50, T 60, of 140)
     passed.append(check('new allele: converted where they differ (position 1)', close(reco_new[1], {'A' : 150 * 30 / 140., 'C' : 900, 'G' : 150 * 50 / 140., 'T' : 150 * 60 / 140.}), str(reco_new[1])))

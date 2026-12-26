@@ -206,7 +206,7 @@ class Recombinator(object):
         if glutils.is_novel(gene) and gene.count('+') <= 1:  # split_inferred_allele_name() raises on names with more than one '+'
             try:
                 template = glutils.get_template_gene(gene)
-            except ValueError:  # a '+' suffix that's neither mutation strings nor a hex hash
+            except (ValueError, IndexError):  # a '+' suffix that's neither mutation strings nor a hex hash (ValueError), or is empty (IndexError)
                 pass
         if template in ordered and counts.get(template, 0) >= self.args.min_observations_per_gene:  # <ordered> never includes <gene>, so this also excludes a template that's the gene itself (partis indel'd names)
             ordered = [template] + [g for g in ordered if g != template]
