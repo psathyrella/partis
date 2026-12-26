@@ -197,19 +197,19 @@ class Recombinator(object):
         return self.overall_gene_counts
 
     # ----------------------------------------------------------------------------------------
-    # read_mute_counts() uses the first of these that has a file: a partis new allele's template first (if find_replacement_genes() returned it and it has enough counts),
+    # read_mute_counts() uses the first of these that has a file: a new allele's template first (partis '+' names, VDJbase/tigger/igdiscover '_' names), if find_replacement_genes() returned it and it has enough counts,
     # then the rest by decreasing count (ties by name), so the choice doesn't depend on set order
     def order_per_base_extra_genes(self, gene, extra_genes):
         counts = self.get_overall_gene_counts()[utils.get_region(gene)]
         ordered = sorted(set(extra_genes) - set([gene]), key=lambda g: (-counts.get(g, 0), g))
         template = None
-        try:
-            template = glutils.get_template_gene(gene)
-        except Exception:  # not a name split_inferred_allele_name() can parse (e.g. a default-set name, or a malformed new allele name), so no template: count order
-            pass
-        if template is not None and template != gene:
-            if template in ordered and counts.get(template, 0) >= self.args.min_observations_per_gene:
-                ordered = [template] + [g for g in ordered if g != template]
+        if glutils.is_novel(gene) and gene.count('+') <= 1:  # split_inferred_allele_name() raises on names with more than one '+'
+            try:
+                template = glutils.get_template_gene(gene)
+            except ValueError:  # a '+' suffix that's neither mutation strings nor a hex hash
+                pass
+        if template in ordered and counts.get(template, 0) >= self.args.min_observations_per_gene:  # <ordered> never includes <gene>, so this also excludes a template that's the gene itself (partis indel'd names)
+            ordered = [template] + [g for g in ordered if g != template]
         return ordered
 
     # ----------------------------------------------------------------------------------------
@@ -224,7 +224,7 @@ class Recombinator(object):
             if tglfo is not None and source_gene in tglfo['seqs'][region]:
                 return tglfo['seqs'][region][source_gene]
         print('  %s no germline sequence for %s in the shm parameter dir or simulation germline set, so using its most-counted base at each position as its germline' % (utils.wrnstr(), utils.color_gene(source_gene)))
-        return ''.join(max(utils.nukes, key=lambda n: counts[p][n]) if p in counts else utils.ambig_base for p in range(max(counts) + 1)) if len(counts) > 0 else ''
+        return paramutils.get_most_counted_seq(counts)
 
     # ----------------------------------------------------------------------------------------
     def combine(self, initial_irandom, i_choose_tree=None, i_heavy_event=None):
