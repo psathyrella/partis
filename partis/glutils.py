@@ -729,6 +729,7 @@ def get_mutfo_from_seq(old_seq, new_seq):
 
 # ----------------------------------------------------------------------------------------
 def split_inferred_allele_name(gene_name, debug=False):
+    sub_version = utils.sub_version(gene_name)
     if '+' in gene_name:  # partis snp'd alleles (e.g. IGHVx-y*z+G35T.A77C)
         if len(gene_name.split('+')) != 2:
             raise Exception('couldn\'t split \'%s\' into two pieces from \'+\'' % gene_name)
@@ -739,7 +740,8 @@ def split_inferred_allele_name(gene_name, debug=False):
             mutstrs = None
         else:
             mutstrs = mutstrs.split('.')
-    elif utils.sub_version(gene_name) == 'x' or len(utils.sub_version(gene_name)) > 4:  # partis indel'd alleles
+    # partis indel'd alleles (genes without a sub version, e.g. IGHJ6*02_xyz, go on to the '_' case)
+    elif sub_version == 'x' or (sub_version is not None and len(sub_version) > 4):
         method = 'partis'
         template_name = gene_name
         mutstrs = None
