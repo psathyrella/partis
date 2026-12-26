@@ -174,7 +174,8 @@ class Recombinator(object):
             if gene_counts < self.args.min_observations_per_gene:  # if we didn't see it enough, average over all the genes that find_replacement_genes() gives us NOTE if <gene> isn't in the dict, it's because it's in <args.datadir> but not in the parameter dir UPDATE not using datadir like this any more, so previous statement may not be true
                 extra_genes = utils.find_replacement_genes(self.shm_parameter_dir, min_counts=self.args.min_observations_per_gene, gene_name=gene)
 
-            self.all_mute_freqs[gene] = paramutils.read_mute_freqs_with_weights(self.shm_parameter_dir, list(set([gene] + extra_genes)))  # NOTE these fcns do quite different things as far as smoothing (see comments elsewhere)
+            genes = set([gene] + extra_genes)
+            self.all_mute_freqs[gene] = paramutils.read_mute_freqs_with_weights(self.shm_parameter_dir, list(genes), pos_maps=self.get_mute_position_maps(gene, genes - {gene}))
             if self.args.no_per_base_mutation:  # per-base counts aren't used, and the gene may have no file to read (e.g. with --min-observations-per-gene 0), in which case read_mute_counts() raises
                 self.all_mute_counts[gene] = None
                 return
@@ -213,6 +214,21 @@ class Recombinator(object):
     # ----------------------------------------------------------------------------------------
     # germline sequence of <source_gene> (whose per-base counts we're using): from the shm parameter dir's germline set (what the counts were computed against), else the simulation's
     # (a parameter dir written by partis has the sequence of every gene with a mute-freqs file, see ParameterCounter.write())
+    def get_mute_position_maps(self, gene, replacements):
+        if not replacements:
+            return {}
+        own_seq = self.glfo['seqs'][utils.get_region(gene)][gene]
+        seqfos = [{'name' : gene, 'seq' : own_seq}]
+        for source in sorted(replacements):
+            seq = self.get_source_germline_seq(source)
+            if len(seq) != len(own_seq) or not utils.are_alleles(gene, source):
+                seqfos.append({'name' : source, 'seq' : seq})
+        if len(seqfos) == 1:
+            return {}
+        aligned = {s['name'] : s['seq'] for s in utils.align_many_seqs(seqfos)}
+        return {source : paramutils.get_position_map(seq, aligned[gene]) for source, seq in aligned.items() if source != gene}
+
+    # ----------------------------------------------------------------------------------------
     def get_source_germline_seq(self, source_gene):
         locus, region = utils.get_locus(source_gene), utils.get_region(source_gene)
         if locus not in self.parameter_dir_glfos:
@@ -221,7 +237,7 @@ class Recombinator(object):
         for tglfo in [self.parameter_dir_glfos[locus], self.glfo]:
             if tglfo is not None and source_gene in tglfo['seqs'][region]:
                 return tglfo['seqs'][region][source_gene]
-        raise Exception('no germline sequence for %s (whose per-base mutation counts we\'re using) in either the shm parameter dir\'s germline set (%s) or the simulation\'s' % (source_gene, self.shm_parameter_dir + '/' + glutils.glfo_dir))
+        raise Exception('no germline sequence for %s in either the shm parameter dir\'s germline set (%s) or the simulation\'s' % (source_gene, self.shm_parameter_dir + '/' + glutils.glfo_dir))
 
     # ----------------------------------------------------------------------------------------
     def combine(self, initial_irandom, i_choose_tree=None, i_heavy_event=None):

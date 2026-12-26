@@ -107,6 +107,18 @@ def convert_counts_at_differing_positions(counts, source_seq, own_seq, substitut
     return new_counts
 
 # ----------------------------------------------------------------------------------------
+def get_position_map(source_aligned, own_aligned):
+    assert len(source_aligned) == len(own_aligned)
+    positions = {}
+    isource, iown = 0, 0
+    for source, own in zip(source_aligned, own_aligned):
+        if source not in utils.gap_chars and own not in utils.gap_chars:
+            positions[isource] = iown
+        isource += source not in utils.gap_chars
+        iown += own not in utils.gap_chars
+    return positions
+
+# ----------------------------------------------------------------------------------------
 def align_counts_to_own_seq(counts, source_seq, own_seq, substitution_counts, align_same_length=False):
     # Re-index <counts> from <source_seq>'s positions to <own_seq>'s through a mafft alignment (skipped for equal lengths unless <align_same_length>), and return them with the source base at each
     # of <own_seq>'s positions (N where <source_seq> has none). A position only <own_seq> has gets the pooled fractions from its own base, times the mean number of mutated observations per position.
@@ -115,29 +127,17 @@ def align_counts_to_own_seq(counts, source_seq, own_seq, substitution_counts, al
     mutated_per_pos = [sum(pcounts[n] for n in utils.nukes if n != source_seq[pos]) for pos, pcounts in counts.items() if pos < len(source_seq) and source_seq[pos] in utils.nukes]
     mean_n_mutated = sum(mutated_per_pos) / float(len(mutated_per_pos)) if len(mutated_per_pos) > 0 else 0.
     own_aligned, source_aligned = utils.align_seqs(own_seq, source_seq)
-    new_counts, mapped_source_bases = {}, []
-    iown, isource = 0, 0
-    for own_char, source_char in zip(own_aligned, source_aligned):
-        own_gap, source_gap = own_char in utils.gap_chars, source_char in utils.gap_chars
-        if own_gap and source_gap:
-            continue
-        if own_gap:  # a source base that <own_seq> lacks
-            isource += 1
-            continue
-        if source_gap:  # an own base that <source_seq> lacks
-            if own_seq[iown] in utils.nukes:
-                fractions = get_target_fractions(substitution_counts, own_seq[iown])
-                new_counts[iown] = {t : mean_n_mutated * fractions[t] for t in utils.nukes}
-            mapped_source_bases.append(utils.ambig_base)
-            iown += 1
-            continue
-        if isource in counts:
-            new_counts[iown] = counts[isource]
-        mapped_source_bases.append(source_seq[isource])
-        iown += 1
-        isource += 1
-    if iown != len(own_seq) or isource != len(source_seq):
-        raise Exception('alignment of %s and %s has %d and %d bases (expected %d and %d)' % (own_seq, source_seq, iown, isource, len(own_seq), len(source_seq)))
+    new_counts, mapped_source_bases = {}, [utils.ambig_base] * len(own_seq)
+    positions = get_position_map(source_aligned, own_aligned)
+    for source_pos, own_pos in positions.items():
+        mapped_source_bases[own_pos] = source_seq[source_pos]
+        if source_pos in counts:
+            new_counts[own_pos] = counts[source_pos]
+    mapped_positions = set(positions.values())
+    for pos, base in enumerate(own_seq):
+        if pos not in mapped_positions and base in utils.nukes:
+            fractions = get_target_fractions(substitution_counts, base)
+            new_counts[pos] = {t : mean_n_mutated * fractions[t] for t in utils.nukes}
     return new_counts, ''.join(mapped_source_bases)
 
 # ----------------------------------------------------------------------------------------
@@ -147,7 +147,7 @@ def convert_counts_for_own_seq(counts, source_seq, own_seq, align_same_length=Fa
     return convert_counts_at_differing_positions(aligned_counts, mapped_source_seq, own_seq, substitution_counts=substitution_counts)
 
 # ----------------------------------------------------------------------------------------
-def read_mute_freqs_with_weights(indir, approved_genes, overall_mute_freq=None, debug=False):  # it would be nice to eventually align the genes before combining
+def read_mute_freqs_with_weights(indir, approved_genes, overall_mute_freq=None, debug=False, pos_maps=None):
     # returns:
     #  - mute_freqs: inverse error-weighted average mute freq over all genes for each position
     #     - also includes weighted and unweigthed means over positions
@@ -166,7 +166,7 @@ def read_mute_freqs_with_weights(indir, approved_genes, overall_mute_freq=None, 
     if overall_mute_freq is None:
         overall_mute_freq = utils.get_mean_mfreq(indir)
 
-    # add an observation for each position, for each gene where we observed that position NOTE this would be more sensible if they were aligned first
+    # add an observation for each position, for each gene where we observed that position
     observed_freqs = {}
     for gene in approved_genes:
         mutefname = indir + '/mute-freqs/' + utils.sanitize_name(gene) + '.csv'
@@ -176,6 +176,10 @@ def read_mute_freqs_with_weights(indir, approved_genes, overall_mute_freq=None, 
             reader = csv.DictReader(mutefile)
             for line in reader:
                 pos = int(line['position'])
+                if pos_maps is not None and gene in pos_maps:
+                    if pos not in pos_maps[gene]:
+                        continue
+                    pos = pos_maps[gene][pos]
                 freq = float(line['mute_freq'])
                 lo_err = float(line['lo_err'])  # NOTE lo_err in the file is really the lower *bound*
                 hi_err = float(line['hi_err'])  #   same deal

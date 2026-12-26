@@ -108,14 +108,14 @@ TEMPLATE, OTHER, NEW = 'IGHV3-23*01', 'IGHV3-23*04', 'IGHV3-23*01+A1C'
 SEQS = {TEMPLATE : 'AACGT', OTHER : 'AACGA', NEW : 'ACCGT'}
 
 # ----------------------------------------------------------------------------------------
-def write_parameter_dir(pdir, gene_counts):  # the mute-freqs files and mute-freq sums are written as in test/mute-freq-cap.py's write_parameter_dir(), on purpose (copied rather than shared, so each check script stands alone)
+def write_parameter_dir(pdir, gene_counts, seqs=SEQS):  # the mute-freqs files and mute-freq sums are written as in test/mute-freq-cap.py's write_parameter_dir(), on purpose (copied rather than shared, so each check script stands alone)
     utils.mkdir(pdir + '/mute-freqs')
     cols = ['position', 'mute_freq', 'lo_err', 'hi_err'] + [c for n in utils.nukes for c in (n, n+'_obs', n+'_lo_err', n+'_hi_err')]
     for gene in [TEMPLATE, OTHER]:
         with open('%s/mute-freqs/%s.csv' % (pdir, utils.sanitize_name(gene)), utils.csv_wmode()) as cfile:
             writer = csv.DictWriter(cfile, cols)
             writer.writeheader()
-            for pos, gl_base in enumerate(SEQS[gene]):
+            for pos, gl_base in enumerate(seqs[gene]):
                 obs = {n : (900 if n == gl_base else 30 + 10 * utils.nukes.index(n)) for n in utils.nukes}  # non-germline A 30, C 40, G 50, T 60
                 tot = sum(obs.values())
                 row = {'position' : pos, 'mute_freq' : 1 - obs[gl_base] / float(tot), 'lo_err' : 0., 'hi_err' : 0.}
@@ -163,6 +163,13 @@ def recombinator_checks(workdir):
         own_counts, _ = paramutils.read_mute_counts(pdir, OTHER, 'igh')
         template_counts, _ = paramutils.read_mute_counts(pdir, TEMPLATE, 'igh')
         reco = new_reco(pdir, SEQS, 'a')
+        template = 'ACGTTGCAAGCTTACGGATCCAGT'
+        deletion_dir = workdir + '/params-deletion'
+        write_parameter_dir(deletion_dir, {TEMPLATE : 100}, dict(SEQS, **{TEMPLATE : template}))
+        deleted = new_reco(deletion_dir, {TEMPLATE : template, NEW : template[:9] + template[10:]}, 'deleted')
+        rates = deleted.get_mute_freqs(NEW)
+        source_rates = paramutils.read_mute_freqs_with_weights(deletion_dir, [TEMPLATE])
+        expected = [source_rates[i] for i in range(len(template)) if i != 9]
         reco_own = reco.get_mute_counts(OTHER)
         out_simgl = io.StringIO()
         with contextlib.redirect_stdout(out_simgl):
@@ -176,7 +183,7 @@ def recombinator_checks(workdir):
         badhash_order = reco.order_per_base_extra_genes(TEMPLATE + '+zzz', [OTHER, TEMPLATE])  # '+' suffix that's neither mutation strings nor a hex hash
         tigger_order = reco.order_per_base_extra_genes(TEMPLATE + '_A1C', [OTHER, TEMPLATE])
         igdiscover_order = reco.order_per_base_extra_genes(TEMPLATE + '_S1098', [OTHER, TEMPLATE])
-        reco_nopb = new_reco(pdir, SEQS, 'e', no_per_base_mutation=True)
+        reco_nopb = new_reco(pdir, dict(SEQS, **{TEMPLATE + '+C2A' : 'AAAGT'}), 'e', no_per_base_mutation=True)
         nopb_counts = reco_nopb.get_mute_counts(TEMPLATE + '+C2A')  # no file of its own, no template counts read
         dummy_counts, dummy_source = paramutils.read_mute_counts(pdir, glutils.dummy_d_genes['igk'], 'igk')
         reco_nogl = new_reco(pdir, {NEW : SEQS[NEW]}, 'b')  # source gene in neither germline set
@@ -194,6 +201,7 @@ def recombinator_checks(workdir):
         except Exception as err:
             raised = 'no mute-freqs file' in str(err)
     passed.append(check('gene with its own counts: unchanged', reco_own == own_counts, ''))
+    passed.append(check('deletion shifts borrowed rates', [rates[i] for i in range(len(expected))] == expected and len(expected) not in rates, str(rates)))
     passed.append(check('gene with enough counts of its own: mute freqs from only its own file', own_freqs == paramutils.read_mute_freqs_with_weights(pdir, [OTHER]) and reco.get_mute_freqs(TEMPLATE) == template_freqs, ''))
     passed.append(check('source gene only in the simulation germline set: that sequence, no warning', 'no germline sequence for' not in out_simgl.getvalue(), ''))
     passed.append(check('new allele name with an empty \'+\' suffix: count order, no crash', emptysuffix_order == [OTHER, TEMPLATE], str(emptysuffix_order)))
@@ -247,7 +255,7 @@ def recombinator_checks(workdir):
         reco_tied = new_reco(pdir_tied, SEQS, 'g')
         tied_order = reco_tied.order_per_base_extra_genes('IGHV3-23*06', list(reversed(tied_genes)) + ['IGHV3-23*07'])  # not a new allele; IGHV3-23*07 isn't in the gene-probs files (0 counts)
     passed.append(check('count order: equal counts ordered by name, zero-count genes last', tied_order == tied_genes + ['IGHV3-23*07'], str(tied_order)))
-    del reco, reco_nogl, reco_pgl, reco_few, reco_nopb, reco_tied, reco_nonallele, reco_allele, reco_min  # so Recombinator.__del__() removes their (empty) workdirs before the caller removes <workdir>
+    del deleted, reco, reco_nogl, reco_pgl, reco_few, reco_nopb, reco_tied, reco_nonallele, reco_allele, reco_min  # so Recombinator.__del__() removes their (empty) workdirs before the caller removes <workdir>
     return passed
 
 # ----------------------------------------------------------------------------------------
