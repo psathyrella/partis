@@ -56,32 +56,32 @@ def conversion_checks():
     for pos, label in [(0, 'equal position'), (2, 'equal position'), (3, 'equal position'), (4, 'N in the own sequence'), (5, 'past the end of the source sequence (zero counts)'), (6, 'past the end of both')]:
         passed.append(check('%s (%d): unchanged' % (label, pos), new_counts[pos] == counts[pos], str(new_counts[pos])))
     passed.append(check('same positions as the input', set(new_counts) == set(counts), ''))
-    zero_counts = {0 : {n : 0 for n in utils.nukes}, 1 : {n : 0 for n in utils.nukes}}
-    new_zero = paramutils.convert_counts_at_differing_positions(zero_counts, 'AA', 'AC')
-    passed.append(check('all-zero counts: uniform fallback, nothing to divide', close(new_zero[1], {'A' : 0., 'C' : 0, 'G' : 0., 'T' : 0.}), str(new_zero[1])))
+    # source GA, own GG: the source gene has only 3 substitutions from G (position 0), below min_substitution_counts, so position 1's 3 mutated observations go 1 to each of G's targets
+    few_counts = {0 : {'A' : 1, 'C' : 1, 'G' : 997, 'T' : 1}, 1 : {'A' : 990, 'C' : 1, 'G' : 1, 'T' : 1}}
+    new_few = paramutils.convert_counts_at_differing_positions(few_counts, 'GA', 'GG')
+    passed.append(check('below min_substitution_counts: mutations spread evenly over the targets', close(new_few[1], {'A' : 1., 'C' : 1., 'G' : 990, 'T' : 1.}), str(new_few[1])))
     return passed
 
 # ----------------------------------------------------------------------------------------
 TEMPLATE, OTHER, NEW = 'IGHV3-23*01', 'IGHV3-23*04', 'IGHV3-23*01+A1C'
 SEQS = {TEMPLATE : 'AACGT', OTHER : 'AACGA', NEW : 'ACCGT'}
-GENE_COUNTS = {TEMPLATE : 100, OTHER : 200}  # OTHER has more, so count order alone would pick it
 
 # ----------------------------------------------------------------------------------------
-def write_parameter_dir(pdir):
+def write_parameter_dir(pdir, gene_counts):  # the mute-freqs files and mute-freq sums are written as in test/mute-freq-cap.py's write_parameter_dir(), on purpose (copied rather than shared, so each check script stands alone)
     utils.mkdir(pdir + '/mute-freqs')
     cols = ['position', 'mute_freq', 'lo_err', 'hi_err'] + [c for n in utils.nukes for c in (n, n+'_obs', n+'_lo_err', n+'_hi_err')]
-    for gene, seq in [(TEMPLATE, SEQS[TEMPLATE]), (OTHER, SEQS[OTHER])]:
+    for gene in [TEMPLATE, OTHER]:
         with open('%s/mute-freqs/%s.csv' % (pdir, utils.sanitize_name(gene)), utils.csv_wmode()) as cfile:
             writer = csv.DictWriter(cfile, cols)
             writer.writeheader()
-            for pos, gl_base in enumerate(seq):
-                obs = {n : (900 if n == gl_base else 30 + 10 * utils.nukes.index(n)) for n in utils.nukes}
+            for pos, gl_base in enumerate(SEQS[gene]):
+                obs = {n : (900 if n == gl_base else 30 + 10 * utils.nukes.index(n)) for n in utils.nukes}  # non-germline A 30, C 40, G 50, T 60
                 tot = sum(obs.values())
                 row = {'position' : pos, 'mute_freq' : 1 - obs[gl_base] / float(tot), 'lo_err' : 0., 'hi_err' : 0.}
                 for n in utils.nukes:
                     row.update({n : obs[n] / float(tot), n+'_obs' : obs[n], n+'_lo_err' : 0., n+'_hi_err' : 0.})
                 writer.writerow(row)
-    for region, gcounts in [('v', GENE_COUNTS), ('d', {'IGHD1-1*01' : 300}), ('j', {'IGHJ4*02' : 300})]:
+    for region, gcounts in [('v', gene_counts), ('d', {'IGHD1-1*01' : 300}), ('j', {'IGHJ4*02' : 300})]:
         with open('%s/%s_gene-probs.csv' % (pdir, region), utils.csv_wmode()) as gfile:
             writer = csv.DictWriter(gfile, [region + '_gene', 'count'])
             writer.writeheader()
@@ -100,7 +100,7 @@ class FakeArgs(object):
     min_observations_per_gene = 20
 
 # ----------------------------------------------------------------------------------------
-def make_recombinator(pdir, workdir, glfo_seqs):  # just the attributes read_mute_freq_stuff() uses, so it doesn't need a whole simulation setup (<workdir> is empty, and Recombinator.__del__() removes it)
+def make_recombinator(pdir, workdir, glfo_seqs):  # just the attributes read_mute_freq_stuff() uses, so it doesn't need a whole simulation setup (<workdir> must be empty: Recombinator.__del__() removes it)
     reco = recombinator.Recombinator.__new__(recombinator.Recombinator)
     reco.args, reco.shm_parameter_dir, reco.workdir = FakeArgs(), pdir, workdir
     reco.glfo = {'seqs' : {'v' : dict(glfo_seqs), 'd' : {}, 'j' : {}}}
@@ -108,39 +108,49 @@ def make_recombinator(pdir, workdir, glfo_seqs):  # just the attributes read_mut
     return reco
 
 # ----------------------------------------------------------------------------------------
-def recombinator_checks():
+def recombinator_checks(workdir):
     passed = []
-    workdir = tempfile.mkdtemp(prefix='convert-mute-counts-')
-    try:
-        pdir = workdir + '/params'
-        write_parameter_dir(pdir)
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            own_counts, _ = paramutils.read_mute_counts(pdir, OTHER, 'igh')
-            reco = make_recombinator(pdir, tempfile.mkdtemp(prefix="convert-mute-counts-reco-"), SEQS)
-            reco_own = reco.get_mute_counts(OTHER)
-            reco_new = reco.get_mute_counts(NEW)
-            order = reco.order_per_base_extra_genes(NEW, [OTHER, TEMPLATE])
-            reco_nogl = make_recombinator(pdir, tempfile.mkdtemp(prefix="convert-mute-counts-reco-"), {NEW : SEQS[NEW]})  # template in neither germline set
-            nogl_new = reco_nogl.get_mute_counts(NEW)
-        passed.append(check('gene with its own counts: unchanged', reco_own == own_counts, ''))
-        passed.append(check('new allele: template first, although another allele has more counts', order == [TEMPLATE, OTHER], str(order)))
+    def new_reco(pdir, glfo_seqs, label):
+        recodir = '%s/reco-%s' % (workdir, label)
+        utils.mkdir(recodir)
+        return make_recombinator(pdir, recodir, glfo_seqs)
+    pdir = workdir + '/params'
+    write_parameter_dir(pdir, {TEMPLATE : 100, OTHER : 200})  # OTHER has more counts, so count order alone would pick it
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        own_counts, _ = paramutils.read_mute_counts(pdir, OTHER, 'igh')
         template_counts, _ = paramutils.read_mute_counts(pdir, TEMPLATE, 'igh')
-        passed.append(check('new allele: template\'s counts at positions where the bases agree', all(reco_new[p] == template_counts[p] for p in [0, 2, 3, 4]), ''))
-        passed.append(check('new allele: converted where they differ (position 1, template A, new C)', reco_new[1]['A'] < 100 and reco_new[1]['C'] == 900, str(reco_new[1])))
-        passed.append(check('no germline sequence for the source gene: most-counted base used, with a warning', nogl_new == reco_new and 'no germline sequence for' in out.getvalue(), ''))
-        GENE_COUNTS[TEMPLATE] = 5  # below min_observations_per_gene, so the template doesn't go first
-        write_parameter_dir(pdir)
-        with contextlib.redirect_stdout(io.StringIO()):
-            reco = make_recombinator(pdir, tempfile.mkdtemp(prefix="convert-mute-counts-reco-"), SEQS)
-            reco.get_mute_counts(OTHER)  # reads the gene counts
-            order = reco.order_per_base_extra_genes(NEW, [OTHER, TEMPLATE])
-        passed.append(check('template with too few counts: count order', order == [OTHER, TEMPLATE], str(order)))
-        with contextlib.redirect_stdout(io.StringIO()):
-            order = reco.order_per_base_extra_genes(NEW, [OTHER])
-        passed.append(check('template not among the replacement genes: not added', order == [OTHER], str(order)))
-    finally:
-        shutil.rmtree(workdir)
+        reco = new_reco(pdir, SEQS, 'a')
+        reco_own = reco.get_mute_counts(OTHER)
+        reco_new = reco.get_mute_counts(NEW)
+        order = reco.order_per_base_extra_genes(NEW, [OTHER, TEMPLATE])
+        hashed_order = reco.order_per_base_extra_genes(TEMPLATE + '+' + utils.uidhashstr('xyz'), [OTHER, TEMPLATE])
+        malformed_order = reco.order_per_base_extra_genes(NEW + '+G2T', [OTHER, TEMPLATE])  # two '+'s, which split_inferred_allele_name() can't parse
+        reco_nogl = new_reco(pdir, {NEW : SEQS[NEW]}, 'b')  # source gene in neither germline set
+        nogl_new = reco_nogl.get_mute_counts(NEW)
+    passed.append(check('gene with its own counts: unchanged', reco_own == own_counts, ''))
+    passed.append(check('new allele: template first, although another allele has more counts', order == [TEMPLATE, OTHER], str(order)))
+    passed.append(check('hashed new allele name: template first', hashed_order == [TEMPLATE, OTHER], str(hashed_order)))
+    passed.append(check('malformed new allele name: count order, no crash', malformed_order == [OTHER, TEMPLATE], str(malformed_order)))
+    passed.append(check('new allele: template\'s counts at positions where the bases agree', all(reco_new[p] == template_counts[p] for p in [0, 2, 3, 4]), ''))
+    # position 1 (template A, new C): the template's 150 mutated observations there (C 40, G 50, T 60), divided by its fractions from C (position 2: A 30, G 50, T 60, of 140)
+    passed.append(check('new allele: converted where they differ (position 1)', close(reco_new[1], {'A' : 150 * 30 / 140., 'C' : 900, 'G' : 150 * 50 / 140., 'T' : 150 * 60 / 140.}), str(reco_new[1])))
+    passed.append(check('no germline sequence for the source gene: most-counted base used, with a warning', nogl_new == reco_new and 'no germline sequence for' in out.getvalue(), ''))
+    with contextlib.redirect_stdout(io.StringIO()):
+        reco_len = new_reco(pdir, dict(SEQS, **{NEW : SEQS[NEW] + 'A'}), 'c')  # new allele one base longer than its template
+        out_len = io.StringIO()
+        with contextlib.redirect_stdout(out_len):
+            len_new = reco_len.get_mute_counts(NEW)
+    passed.append(check('different lengths: not converted, with a warning', len_new == template_counts and 'different lengths' in out_len.getvalue(), ''))
+    pdir_few = workdir + '/params-few'
+    write_parameter_dir(pdir_few, {TEMPLATE : 5, OTHER : 200})  # template below min_observations_per_gene
+    with contextlib.redirect_stdout(io.StringIO()):
+        reco_few = new_reco(pdir_few, SEQS, 'd')
+        order_few = reco_few.order_per_base_extra_genes(NEW, [OTHER, TEMPLATE])
+        order_missing = reco_few.order_per_base_extra_genes(NEW, [OTHER])
+    passed.append(check('template with too few counts: count order', order_few == [OTHER, TEMPLATE], str(order_few)))
+    passed.append(check('template not among the replacement genes: not added', order_missing == [OTHER], str(order_missing)))
+    del reco, reco_nogl, reco_len, reco_few  # so Recombinator.__del__() removes their (empty) workdirs before the caller removes <workdir>
     return passed
 
 # ----------------------------------------------------------------------------------------
@@ -148,6 +158,10 @@ if __name__ == '__main__':
     print('  convert_counts_at_differing_positions():')
     passed = conversion_checks()
     print('  read_mute_freq_stuff() on a hand-built parameter dir:')
-    passed += recombinator_checks()
+    workdir = tempfile.mkdtemp(prefix='convert-mute-counts-')
+    try:
+        passed += recombinator_checks(workdir)
+    finally:
+        shutil.rmtree(workdir)
     print('  %d/%d checks passed' % (sum(passed), len(passed)))
     sys.exit(0 if all(passed) else 1)

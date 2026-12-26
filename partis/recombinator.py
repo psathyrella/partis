@@ -76,7 +76,7 @@ class Recombinator(object):
         self.target_cdr3_lengths = self.read_target_cdr3_lengths()  # (lengths, probs) from which to choose each from-scratch event's cdr3 length (None if we're not choosing a target length)
         self.all_mute_freqs = {}  # NOTE see description of the difference in hmmwriter.py
         self.all_mute_counts = {}
-        self.overall_gene_counts = None  # counts from the shm parameter dir's gene-probs files (read once, in read_mute_freq_stuff())
+        self.overall_gene_counts = None  # counts from the shm parameter dir's gene-probs files (read once, in get_overall_gene_counts())
         self.parameter_dir_glfos = {}  # germline sets of the shm parameter dir, by locus (read once, in get_source_germline_seq())
 
         # read shm info NOTE I'm not inferring the gtr parameters a.t.m., so I'm just (very wrongly) using the same ones for all individuals
@@ -170,30 +170,44 @@ class Recombinator(object):
             # self.all_mute_counts[gene] = {'overall_mean' : self.args.scratch_mute_freq} # TODO see TODOs further down, but at the moment we don't use these if --mutate-from-scratch is set
         else:
             extra_genes = []
-            if self.overall_gene_counts is None:
-                self.overall_gene_counts = utils.read_overall_gene_probs(self.shm_parameter_dir, normalize=False)
-            gene_counts = self.overall_gene_counts[utils.get_region(gene)].get(gene, 0)
+            gene_counts = self.get_overall_gene_counts()[utils.get_region(gene)].get(gene, 0)
             if gene_counts < self.args.min_observations_per_gene:  # if we didn't see it enough, average over all the genes that find_replacement_genes() gives us NOTE if <gene> isn't in the dict, it's because it's in <args.datadir> but not in the parameter dir UPDATE not using datadir like this any more, so previous statement may not be true
                 extra_genes = utils.find_replacement_genes(self.shm_parameter_dir, min_counts=self.args.min_observations_per_gene, gene_name=gene)
 
             self.all_mute_freqs[gene] = paramutils.read_mute_freqs_with_weights(self.shm_parameter_dir, list(set([gene] + extra_genes)))  # NOTE these fcns do quite different things as far as smoothing (see comments elsewhere)
+            if self.args.no_per_base_mutation:  # per-base counts aren't used (and read_mute_counts() now raises if there's no file to read, e.g. with --min-observations-per-gene 0 for a gene without one)
+                self.all_mute_counts[gene] = None
+                return
             per_base_extra_genes = None
             if len(extra_genes) > 0 and gene_counts == 0:  # if we have even one count for the gene we want, we want to use it, since the per-base counts will be wrong for even other alleles at any positions at which they differe
                 per_base_extra_genes = self.order_per_base_extra_genes(gene, extra_genes)
             self.all_mute_counts[gene], source_gene = paramutils.read_mute_counts(self.shm_parameter_dir, gene, utils.get_locus(gene), extra_genes=per_base_extra_genes)
             if source_gene != gene:
-                region = utils.get_region(gene)
+                own_seq = self.glfo['seqs'][utils.get_region(gene)][gene]
                 source_seq = self.get_source_germline_seq(source_gene, self.all_mute_counts[gene])
-                self.all_mute_counts[gene] = paramutils.convert_counts_at_differing_positions(self.all_mute_counts[gene], source_seq, self.glfo['seqs'][region][gene])
+                if len(source_seq) == len(own_seq):
+                    self.all_mute_counts[gene] = paramutils.convert_counts_at_differing_positions(self.all_mute_counts[gene], source_seq, own_seq)
+                else:  # positions don't line up (e.g. an indel'd new allele), so converting by index would be wrong
+                    print('  %s %s and %s (whose per-base counts it uses) have different lengths (%d and %d), so not converting the counts at positions where their germline bases differ' % (utils.wrnstr(), utils.color_gene(gene), utils.color_gene(source_gene), len(own_seq), len(source_seq)))
+
+    # ----------------------------------------------------------------------------------------
+    def get_overall_gene_counts(self):  # counts from the shm parameter dir's gene-probs files, read once
+        if self.overall_gene_counts is None:
+            self.overall_gene_counts = utils.read_overall_gene_probs(self.shm_parameter_dir, normalize=False)
+        return self.overall_gene_counts
 
     # ----------------------------------------------------------------------------------------
     # read_mute_counts() uses the first of these that has a file: a partis new allele's template first (if find_replacement_genes() returned it and it has enough counts),
     # then the rest by decreasing count (ties by name), so the choice doesn't depend on set order
     def order_per_base_extra_genes(self, gene, extra_genes):
-        counts = self.overall_gene_counts[utils.get_region(gene)]
+        counts = self.get_overall_gene_counts()[utils.get_region(gene)]
         ordered = sorted(set(extra_genes) - set([gene]), key=lambda g: (-counts.get(g, 0), g))
-        if '+' in gene:  # partis snp'd new allele (other names that glutils.is_novel() accepts, e.g. default-set names with '_', don't always parse in split_inferred_allele_name())
+        template = None
+        try:
             template = glutils.get_template_gene(gene)
+        except Exception:  # not a name split_inferred_allele_name() can parse (e.g. a default-set name, or a malformed new allele name), so no template: count order
+            pass
+        if template is not None and template != gene:
             if template in ordered and counts.get(template, 0) >= self.args.min_observations_per_gene:
                 ordered = [template] + [g for g in ordered if g != template]
         return ordered
