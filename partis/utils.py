@@ -7809,7 +7809,7 @@ def run_vsearch(action, seqdict, workdir, threshold, match_mismatch='2:-4', gap_
         dbdir = workdir + '/' + glutils.glfo_dir
         glutils.write_glfo(dbdir, glfo)
         cmd += ' --usearch_global ' + infname
-        cmd += ' --maxaccepts 5'  # it's sorted by number of k-mers in common, so this needs to be large enough that we'll almost definitely get the exact best gene match
+        cmd += ' --maxaccepts 50'  # targets are tried in order of shared k-mers, not identity, and vsearch stops after this many accepted ones, so it has to be large enough that the best-scoring gene is almost always among them: at 5, with high SHM it often isn't (e.g. in allele removal, absent look-alike alleles with more shared k-mers get the read's count while the true allele is never scored, see #491)
         cmd += ' --db ' + glutils.get_fname(dbdir, glfo['locus'], region)
         cmd += ' --userfields %s --userout %s' % ('+'.join(userfields), outfname)  # note that --sizeout --dbmatched <fname> adds up all the matches from --maxaccepts, i.e. it's not what we want
     else:
