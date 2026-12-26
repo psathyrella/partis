@@ -76,6 +76,7 @@ class Recombinator(object):
         self.target_cdr3_lengths = self.read_target_cdr3_lengths()  # (lengths, probs) from which to choose each from-scratch event's cdr3 length (None if we're not choosing a target length)
         self.all_mute_freqs = {}  # NOTE see description of the difference in hmmwriter.py
         self.all_mute_counts = {}
+        self.mute_counts_from_other_genes = set()  # genes whose per-base mute counts were read from other genes' files (see read_mute_freq_stuff())
 
         # read shm info NOTE I'm not inferring the gtr parameters a.t.m., so I'm just (very wrongly) using the same ones for all individuals
         with open(self.args.gtrfname, 'r') as gtrfile:  # read gtr parameters
@@ -177,6 +178,8 @@ class Recombinator(object):
             if len(extra_genes) > 0 and gene_counts == 0:  # if we have even one count for the gene we want, we want to use it, since the per-base counts will be wrong for even other alleles at any positions at which they differe
                 per_base_extra_genes = list(set(extra_genes) - set([gene]))
             self.all_mute_counts[gene] = paramutils.read_mute_counts(self.shm_parameter_dir, gene, utils.get_locus(gene), extra_genes=per_base_extra_genes)
+            if per_base_extra_genes is not None:
+                self.mute_counts_from_other_genes.add(gene)
 
     # ----------------------------------------------------------------------------------------
     def combine(self, initial_irandom, i_choose_tree=None, i_heavy_event=None):
@@ -762,7 +765,7 @@ class Recombinator(object):
     def write_mute_freqs(self, reco_event, reco_seq_fname, per_base_freqs=None, debug=False):  # unsurprisingly, this function profiles out to be kind of a dumb way to do it, in terms of run time
         # write per-position mute freqs, but also collects per-base (per-ACGT) freqs (<per_base_freqs>) and returns them if they're needed
         # ----------------------------------------------------------------------------------------
-        def get_pbfreqs(naive_base, pbcounts=None, inuke=None, rgene=None):
+        def get_pbfreqs(naive_base, pbcounts=None, inuke=None, rgene=None, counts_from_other_genes=False):
             def def_count(base, count=None):  # default, i.e. if we have no other information (this is used twice, first to set all bases if we have no info, and second [if <count> is set] to set pseudocount values if we don't have enough counts for some/all bases)
                 if base == naive_base:
                     return 0
@@ -774,6 +777,11 @@ class Recombinator(object):
             if debug and pbcounts is not None:  # originally just to check that we have the right position in the gene and counts (but it happens too much just from random stuff to be worth printing unless debug is one)
                 if sum(pbcounts.values()) > 10 and any(c > pbcounts[naive_base] for n, c in pbcounts.items() if n != naive_base):  # ok now that i've actually run with this check, it picks up quite a few cases where I'm presuming we have the wrong germline gene, in which case it's probably better that it's "wrong"? jeez i dunno, doesn't matter
                     print('    %s non-germline base has more counts than germline base (%s) at ipos %s in %s: %s' % (utils.color('red', 'warning'), naive_base, inuke, utils.color_gene(rgene), pbcounts))  # formatting inuke as string on the off chance we get here when the calling fcn doesn't pass it
+            if pbcounts is not None and counts_from_other_genes:  # counts read from other genes' files (e.g. a new allele using its template's), so at positions where those genes' germline base differs from <naive_base>, their germline base's count is mostly their unmutated reads rather than mutations to that base, and would make almost every mutation here revert to it
+                top_base = max(utils.nukes, key=lambda n: pbcounts[n])  # the other genes' germline base (assuming fewer than half their reads are mutated at this position)
+                if pbcounts[top_base] > pbcounts[naive_base]:  # i.e. top_base isn't naive_base (and isn't just tied with it, e.g. at positions with no counts)
+                    pbcounts = dict(pbcounts)
+                    pbcounts[top_base] = numpy.mean([pbcounts[n] for n in utils.nukes if n not in (naive_base, top_base)])  # we don't know the actual rate of mutations to <top_base>, so give it the mean of the other two possible targets
             if pbcounts is None:
                 pbcounts = {n : def_count(n) for n in utils.nukes}
             pbcounts = {n : def_count(n, count=c) for n, c in pbcounts.items()}  # add pseudocounts (NOTE this is quite a bit less involved than in hmmwriter.py process_mutation_info() and get_emission_prob())
@@ -820,7 +828,7 @@ class Recombinator(object):
                 rfreqs[region].append(freq)
                 rtotals[region] += freq
                 if not self.args.no_per_base_mutation:
-                    per_base_freqs[region].append(get_pbfreqs(rseq[inuke], pbcounts=mute_counts.get(position), inuke=inuke, rgene=rgene))
+                    per_base_freqs[region].append(get_pbfreqs(rseq[inuke], pbcounts=mute_counts.get(position), inuke=inuke, rgene=rgene, counts_from_other_genes=rgene in self.mute_counts_from_other_genes))
 
             if self.args.shm_rate_spread != 1:  # scale how much rates vary between positions within the region: rate goes as mute_freq^a, so 0 gives flat rates, 1 the parameter dir's, more than 1 more variation (region ratios are applied below, so aren't affected)
                 rfreqs[region] = self.apply_rate_spread(rfreqs[region], missing_inukes, conserved_inukes)
