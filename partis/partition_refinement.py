@@ -8,7 +8,7 @@ Which operators run is decided by the locus, resolved before any of them, becaus
 each operator is built on a signal only its locus carries. D-gene presence is the
 fallback when no locus is supplied, and a disagreement between the two only warns:
 
-  HEAVY  split_on_naive_identity    exact sw naive proposes, shared mutations veto
+  HEAVY  split_on_naive_identity    sw naive agreement (N is no base) proposes, shared mutations veto
          merge_on_naive_similarity  naive hamming proposes, mutation fingerprint
                                     validates, junction guards
   LIGHT  split_on_shared_descent    weighted shared-descent test against a
@@ -33,7 +33,7 @@ import random
 import struct
 import tempfile
 import time
-from collections import defaultdict, namedtuple
+from collections import Counter, defaultdict, namedtuple
 import numpy as np
 from scipy import sparse
 from scipy.special import bdtrc
@@ -222,13 +222,19 @@ def estimate_naive_threshold(partition, uid_sw_naives):
 
 
 def get_fragment_naive(uids, uid_sw_naives):
+    """Sw naive most members carry within the largest group of agreeing naives, or None if unavailable."""
     naive_counts = defaultdict(int)
     for uid in uids:
         if uid in uid_sw_naives:
             naive_counts[uid_sw_naives[uid]] += 1
     if not naive_counts:
         return None
-    return max(naive_counts, key=naive_counts.get)
+    keys = compatible_naive_keys(naive_counts)
+    key_counts = defaultdict(int)  # naives of one group count together, in first seen order
+    for naive, n_members in naive_counts.items():
+        key_counts[keys[naive]] += n_members
+    largest = max(key_counts, key=key_counts.get)
+    return max((naive for naive in naive_counts if keys[naive] == largest), key=naive_counts.get)
 
 
 def get_fragment_vdj(uids, uid_rearr_features):
@@ -594,15 +600,55 @@ def validate_length_tables(parameter_dir):
     read_length_tables(parameter_dir)
 
 
+def compatible_naive_keys(naive_counts):
+    """{naive: key} for the distinct sw naives of one cluster (<naive_counts>: naive -> members).
+
+    Two naives agree when they match at every column where both have a base (N is no base), so
+    reads covering different parts of the V are not grouped apart by coverage alone. Naives are
+    taken most covered first: each joins a group whose naives it all agrees with, on at least one
+    column compared (most columns compared, then most members, then earliest group), and takes the
+    key of that group's first naive, else it starts a group under itself. If lengths differ, every
+    naive is its own key.
+    """
+    naives = sorted(naive_counts, key=lambda s: (-(len(s) - s.count(N_BASE)), -naive_counts[s], s))
+    keys = dict((s, s) for s in naives)
+    if len(naives) < 2 or len(set(len(s) for s in naives)) > 1:
+        return keys
+    enc = encode_naives(naives)
+    valid = enc != N_BYTE
+    if (valid == valid[0]).all():  # one N pattern: agreeing naives are the same string
+        return keys
+    first_naive_idx, group_sizes = [], []  # per group: index of its first naive, members so far
+    group_enc = np.full_like(enc, N_BYTE)  # per group: the bases of its naives
+    for i, s in enumerate(naives):
+        n_groups = len(first_naive_idx)
+        both = (group_enc[:n_groups] != N_BYTE) & valid[i]
+        n_both = both.sum(axis=1)
+        agrees = (n_both > 0) & ~((group_enc[:n_groups] != enc[i]) & both).any(axis=1)
+        fits = np.flatnonzero(agrees).tolist()
+        if len(fits) == 0:
+            group_enc[n_groups] = enc[i]
+            first_naive_idx.append(i)
+            group_sizes.append(naive_counts[s])
+            continue
+        g = max(fits, key=lambda k: (n_both[k], group_sizes[k], -k))
+        added = valid[i] & (group_enc[g] == N_BYTE)  # columns this naive is the first of its group to cover
+        group_enc[g, added] = enc[i, added]
+        group_sizes[g] += naive_counts[s]
+        keys[s] = naives[first_naive_idx[g]]
+    return keys
+
+
 def split_on_naive_identity(partition, uid_sw_naives, uid_muts_sw, min_cluster_size=2,
                             ej_floor=EJ_SAME_FAMILY_FLOOR, uid_rearr_features=None,
                             length_cutoff=None,
                             length_veto_min_shared=LENGTH_VETO_MIN_SHARED):
-    """Heavy split: exact sw-naive identity proposes the split, shared mutations veto it.
+    """Heavy split: sw naive agreement (N is no base) proposes the split, shared mutations veto it.
 
-    Members are grouped by exact per-sequence sw naive, one-member groups are absorbed into the
-    nearest corroborated one, then fragments are re-merged when a cross-fragment pair's enhanced
-    jaccard reaches ej_floor. uid_muts_sw is mutations against each sequence's own sw naive.
+    Members are grouped by agreeing sw naives (compatible_naive_keys). One-member groups are
+    absorbed into the nearest corroborated one, then fragments are re-merged when a
+    cross-fragment pair's enhanced jaccard reaches ej_floor. uid_muts_sw is mutations against
+    each sequence's own sw naive.
 
     length_veto_min_shared: keep a cluster whole, unsplit, when this many members share its modal
     rearrangement and that rearrangement's total insertion length (len_vd + len_dj) is at or
@@ -638,19 +684,21 @@ def split_on_naive_identity(partition, uid_sw_naives, uid_muts_sw, min_cluster_s
 
         uid_list = list(cluster)
         cluster_naives = dict((u, uid_sw_naives[u]) for u in uid_list if u in uid_sw_naives)
+        naive_keys = compatible_naive_keys(Counter(cluster_naives.values()))
+        uid_keys = dict((u, naive_keys[nv]) for u, nv in cluster_naives.items())
 
-        if len(set(cluster_naives.values())) <= 1:  # nothing to propose
+        if len(set(uid_keys.values())) <= 1:  # nothing to propose
             per_cluster.append([list(cluster)])
             ctr['single_naive'] += 1
             continue
-        if len(cluster_naives) < len(uid_list):  # a member with no naive cannot be grouped, so fail closed
+        if len(uid_keys) < len(uid_list):  # a member with no naive cannot be grouped, so fail closed
             per_cluster.append([list(cluster)])
             ctr['missing_naive'] += 1
             continue
 
         groups = defaultdict(list)
         for uid in uid_list:
-            groups[cluster_naives[uid]].append(uid)
+            groups[uid_keys[uid]].append(uid)
         proposed, n_snapped = snap_unsupported(list(groups.items()))
         ctr['snapped'] += n_snapped
         if len(proposed) <= 1:
@@ -2052,7 +2100,7 @@ def refine_partition(partition, uid_info, uid_sw_naives, uid_rearr_features=None
     'd_3p_del', 'len_vd', 'len_dj'}.
 
     Which operators run forks on chain, since each is built on the signal its locus
-    provides: heavy splits on naive identity then merges on naive similarity, light
+    provides: heavy splits on naive agreement then merges on naive similarity, light
     splits on shared descent and nothing else. light_chain: if None, inferred from
     D-gene presence in uid_rearr_features.
     alpha: light shared-descent link threshold. None (default): derive per-bin, see

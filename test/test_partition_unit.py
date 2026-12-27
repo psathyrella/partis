@@ -978,6 +978,72 @@ def test_snap_unsupported_matches_scalar_reference():
         assert prf.snap_unsupported(groups) == _snap_reference(groups)
 
 
+def _compatible_keys_reference(counts):
+    strs = sorted(counts, key=lambda s: (-(len(s) - s.count('N')), -counts[s], s))
+    keys, groups = dict((s, s) for s in strs), []  # groups: the naives of each, first is the key
+    if len(set(len(s) for s in strs)) > 1:
+        return keys
+    for s in strs:
+        fits = []
+        for g, mem in enumerate(groups):
+            n_cols = sum(1 for c, a in enumerate(s) if a != 'N' and any(m[c] != 'N' for m in mem))
+            if n_cols > 0 and all(a == b for m in mem for a, b in zip(s, m) if a != 'N' and b != 'N'):
+                fits.append((n_cols, sum(counts[m] for m in mem), -g))
+        if len(fits) == 0:
+            groups.append([s])
+        else:
+            g = -max(fits)[2]
+            groups[g].append(s)
+            keys[s] = groups[g][0]
+    return keys
+
+
+def test_compatible_naive_keys():
+    w1, w2 = 'ACGTACGTAC', 'TCGTACGTAC'  # differ at the first base
+    cut, cut_other = 'NNNNACGTAC', 'NNNNACGTAA'  # agrees with both; differs from both at the last base
+    assert prf.compatible_naive_keys({w1: 2, w2: 3}) == {w1: w1, w2: w2}
+    assert prf.compatible_naive_keys({cut: 2, cut_other: 1}) == {cut: cut, cut_other: cut_other}
+    assert prf.compatible_naive_keys({w1: 2, w2: 3, cut: 2, cut_other: 1}) == {w1: w1, w2: w2, cut: w2, cut_other: cut_other}  # the larger group it agrees with
+    assert prf.compatible_naive_keys({w1: 2, cut[:-1]: 2}) == {w1: w1, cut[:-1]: cut[:-1]}  # unequal lengths
+    assert prf.compatible_naive_keys({w1: 2, 'N' * len(w1): 1}) == {w1: w1, 'N' * len(w1): 'N' * len(w1)}  # no column to compare
+    long_first, short_first, joiner = 'AAAAAANN', 'CNNNAAAA', 'NNNNAAAN'
+    assert prf.compatible_naive_keys({long_first: 5, short_first: 1, joiner: 1})[joiner] == short_first  # columns compared before members
+    assert prf.compatible_naive_keys({w2: 2, w1: 2, cut: 1})[cut] == w1  # equal columns and members: the earliest group
+    w2_cut = w2[:-1] + 'N'
+    assert prf.compatible_naive_keys({w1: 3, w2: 2, w2_cut: 2, cut: 1}) == {w1: w1, w2: w2, w2_cut: w2, cut: w2}  # members count the naives that joined
+    j_cut, v_cut, v_cut_other = 'ACGTACGTNN', 'NNGTACGTAA', 'NNGTACGTCC'  # the last two differ where the first has no base
+    assert prf.compatible_naive_keys({j_cut: 3, v_cut: 2, v_cut_other: 2}) == {j_cut: j_cut, v_cut: j_cut, v_cut_other: v_cut_other}
+
+
+def test_compatible_naive_keys_matches_scalar_reference():
+    agree = lambda s, t: all(a == b for a, b in zip(s, t) if a != 'N' and b != 'N')
+    rng = random.Random(9)
+    for _ in range(300):
+        n_cols = rng.choice([4, 6, 8])  # one length per cluster, else every naive is its own key
+        counts = dict((''.join(rng.choice('ACNN') for _ in range(n_cols)), rng.randint(1, 3)) for _ in range(rng.randint(1, 10)))
+        keys = prf.compatible_naive_keys(counts)
+        assert keys == _compatible_keys_reference(counts)
+        assert all(keys[k] == k for k in keys.values())
+        assert all(agree(s, t) for s in keys for t in keys if keys[s] == keys[t])
+
+
+def test_fragment_naive_counts_agreeing_naives_together():
+    w1, w2, w3, cut = 'ACGTACGTAC', 'TCGTACGTAC', 'ACGTACGTAA', 'NNNNACGTAC'
+    assert prf.get_fragment_naive('abc', dict(zip('abc', [cut, cut, w1]))) == cut  # one whole read does not decide
+    naives = [w3] * 4 + [w1] * 2 + [cut] * 3
+    assert prf.get_fragment_naive(range(9), dict(enumerate(naives))) == cut  # largest group first, then its commonest naive
+    assert prf.get_fragment_naive('abcd', dict(zip('abcd', [w2, w1, w1, w2]))) == w2  # a tie goes to the first seen
+    assert prf.get_fragment_naive('ab', {}) is None
+
+
+def test_naive_identity_split_ignores_uncovered_columns():
+    w1, w2, cut = 'ACGTACGTAC', 'TCGTACGTAC', 'NNNNACGTAC'
+    no_muts = dict((u, {}) for u in 'abxy')
+    split = lambda naives: sorted(sorted(c) for c in prf.split_on_naive_identity([list('abxy')], naives, no_muts))
+    assert split({'a': w1, 'b': w1, 'x': cut, 'y': cut}) == [list('abxy')]  # cut and whole reads of one naive stay
+    assert split({'a': w1, 'b': w1, 'x': w2, 'y': w2}) == [list('ab'), list('xy')]  # a base that differs still splits
+
+
 def test_shared_passed_in_matches_computed():
     rng = random.Random(8)
     for _ in range(200):
