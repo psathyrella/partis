@@ -13,16 +13,6 @@ from . import glutils
 from .hist import Hist
 
 # ----------------------------------------------------------------------------------------
-def n_mismatches_best_shift(seq1, seq2, max_shift=6):  # fewest mismatches between V alleles <seq1> and <seq2> over their overlap, for any shift of one against the other up to <max_shift> (alleles of different length mostly differ by a few bases at one end). Unlike the snp groups, which stop at the end of the cysteine, this compares the whole V, since some alleles differ only past it (e.g. IGHV3-30*03 and *18, at 292 of 296)
-    best = None
-    for shift in range(-max_shift, max_shift + 1):
-        lo, hi = max(0, -shift), min(len(seq1), len(seq2) - shift)
-        nmm = sum(1 for i in range(lo, hi) if seq1[i] != seq2[i + shift])
-        if best is None or nmm < best:
-            best = nmm
-    return best
-
-# ----------------------------------------------------------------------------------------
 class AlleleRemover(object):
     def __init__(self, glfo, args, simglfo=None, reco_info=None):
         self.glfo = glfo
@@ -40,10 +30,9 @@ class AlleleRemover(object):
         self.dbg_strings = {}
 
         self.finalized = False
+        self.v_distances = {}  # cache for v_distance()
 
         self.alleles_per_group = 2 if self.args.dont_find_new_alleles else 1
-        if not 0 <= self.args.allele_removal_ratio <= 1:
-            raise Exception('--allele-removal-ratio has to be between 0 and 1, but got %f' % self.args.allele_removal_ratio)
         self.n_max_snps = {
             'v' : self.args.n_max_snps - 2,  # not sure why I originally put the 2 there, maybe just to adjust the space between where allelefinder stops looking and where alleleclusterer starts?
             'd' : 5,  # if you make it simply proportional to the v one, it ends up less than 1 (also, you really want it to depend both on the sequence length and the density of the imgt set for the region [and maybe relative shm rates in the region])
@@ -81,8 +70,11 @@ class AlleleRemover(object):
         return class_counts
 
     # ----------------------------------------------------------------------------------------
-    def v_distance(self, gene1, gene2):
-        return n_mismatches_best_shift(self.glfo['seqs']['v'][gene1], self.glfo['seqs']['v'][gene2])
+    def v_distance(self, gene1, gene2):  # compares the whole V, since some alleles differ only past the end of the cysteine, where the snp groups stop (e.g. IGHV3-30*03 and *18, at 292 of 296)
+        key = tuple(sorted([gene1, gene2]))
+        if key not in self.v_distances:
+            self.v_distances[key] = utils.n_mismatches_best_shift(self.glfo['seqs']['v'][gene1], self.glfo['seqs']['v'][gene2])
+        return self.v_distances[key]
 
     # ----------------------------------------------------------------------------------------
     def choose_genes_to_keep(self, region, sorted_gene_counts, easycounts, total_counts, class_counts):

@@ -23,6 +23,8 @@ The alleles within that group that were removed are detailed in the last column.
 This last column consists of two lists: a list of parenthesis-enclosed numbers for each removed gene (number of SNPs from the kept gene, and the counts), and the corresponding list of removed gene names.
 So for instance, the first line tells us that IGHV4-39*07 was the most common gene in this group, with 34680 sequences, and there were four less common genes in the group that were removed.
 The most common of these removed genes was IGHV4-39*01, which differs from *07 by three SNPs, and was observed 174 times.
+Besides the most common gene in each group, V allele removal also keeps any gene whose count is at least `--allele-removal-ratio` (default 0.5) times the count of the closest kept gene (fewest mismatches over the whole V), in any group.
+Such genes are printed after their group's top gene with a leading `-`, followed by their number of SNPs from it in parentheses.
 
 After reducing the germline set to a minimal set of genes about whose presence we can be quite confident, partis then runs smith-waterman alignment on these genes, and performs new-allele inference.
 This will re-infer any genes that were removed in the first step for which there is substantial evidence, along with any novel alleles.

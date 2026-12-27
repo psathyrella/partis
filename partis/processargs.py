@@ -612,6 +612,9 @@ def process(args):
         if args.n_max_snps > args.n_max_mutations_per_segment - 10:
             raise Exception('--n-max-snps should be at least ten less than --n-max-mutations-per-segment, but I got %d and %d' % (args.n_max_snps, args.n_max_mutations_per_segment))
 
+    if not 0 <= args.allele_removal_ratio <= 1:
+        raise Exception('--allele-removal-ratio has to be between 0 and 1 (inclusive), but got %s' % args.allele_removal_ratio)
+
     if args.leave_default_germline:
         args.dont_remove_unlikely_alleles = True
         args.allele_cluster = False
