@@ -30,6 +30,7 @@ class AlleleRemover(object):
         self.dbg_strings = {}
 
         self.finalized = False
+        self.v_distances = {}  # cache for v_distance()
 
         self.alleles_per_group = 2 if self.args.dont_find_new_alleles else 1
         self.n_max_snps = {
@@ -69,12 +70,51 @@ class AlleleRemover(object):
         return class_counts
 
     # ----------------------------------------------------------------------------------------
+    def v_distance(self, gene1, gene2):  # compares the whole V, since some alleles differ only past the end of the cysteine, where the snp groups stop (e.g. IGHV3-30*03 and *18, at 292 of 296)
+        key = tuple(sorted([gene1, gene2]))
+        if key not in self.v_distances:
+            self.v_distances[key] = utils.n_mismatches_best_shift(self.glfo['seqs']['v'][gene1], self.glfo['seqs']['v'][gene2])
+        return self.v_distances[key]
+
+    # ----------------------------------------------------------------------------------------
+    def choose_genes_to_keep(self, region, sorted_gene_counts, easycounts, total_counts, class_counts):
+        def too_rare(gfo):  # always skip everybody that's super uncommon
+            return float(gfo['counts']) / total_counts < self.args.min_allele_prevalence_fractions[region]
+        def same_as_top(gclass, gfo):  # indistinguishable from the class's most common one (the matches are probably mostly really the best one)
+            if region == 'v':  # over the whole V, since some alleles differ only past the end of the cysteine, where the class seqs stop
+                return self.v_distance(gclass[0]['gene'], gfo['gene']) == 0
+            return utils.hamming_distance(gclass[0]['seq'], gfo['seq']) == 0
+        genes_to_keep = set()
+        candidates = set()  # genes that aren't kept by the per-class rule, but that can be kept by the ratio rule
+        for gclass in class_counts:
+            kept_this_class = []
+            for ig, gfo in enumerate(gclass):
+                if too_rare(gfo) or (ig > 0 and same_as_top(gclass, gfo)):
+                    continue
+                if len(kept_this_class) < self.alleles_per_group:  # always keep the most common <self.alleles_per_group> in each class [note: defaults to 1 if looking for new alleles, otherwise 2]
+                    genes_to_keep.add(gfo['gene'])
+                    kept_this_class.append(gfo['gene'])
+                else:
+                    candidates.add(gfo['gene'])
+        if region == 'v':  # not used for d and j, since it hasn't been tested on them
+            # then keep any other allele whose count is at least --allele-removal-ratio times that of the closest kept allele, in any class (reads spill over from close alleles in other classes too).
+            # Candidates go in count order, and one kept this way can be the closest kept allele for later ones. Ties go to the larger count, then the gene name, for a repeatable result.
+            # Reads from a present allele spill onto its neighbors through SHM and 3' deletions (simulation tests of the ratio are in psathyrella/partis#491).
+            for gene, counts in sorted_gene_counts:
+                if gene not in candidates:
+                    continue
+                closest = min(genes_to_keep, key=lambda g: (self.v_distance(gene, g), -easycounts[g], g))  # <genes_to_keep> isn't empty, since a candidate only appears after its class's top is kept
+                if counts >= self.args.allele_removal_ratio * easycounts[closest]:
+                    genes_to_keep.add(gene)
+        return genes_to_keep
+
+    # ----------------------------------------------------------------------------------------
     def finalize_region(self, region, sorted_gene_counts, annotations=None, debug=False):
         easycounts = {gene : counts for gene, counts in sorted_gene_counts}
         total_counts = sum([counts for counts in easycounts.values()])
         class_counts = self.separate_into_classes(region, sorted_gene_counts, easycounts)
 
-        genes_to_keep = set()
+        genes_to_keep = self.choose_genes_to_keep(region, sorted_gene_counts, easycounts, total_counts, class_counts)
 
         if debug:
             print('   %s groups separated by %d snps  (-: same group as previous kept gene)' % (utils.color('blue', region), self.n_max_snps[region]))
@@ -114,25 +154,12 @@ class AlleleRemover(object):
 
         for iclass in range(len(class_counts)):
             gclass = class_counts[iclass]
-            kept_this_class = []
+            kept_this_class = [gfo['gene'] for gfo in gclass if gfo['gene'] in genes_to_keep]
             for ig in range(len(gclass)):
                 gfo = gclass[ig]
 
-                if float(gfo['counts']) / total_counts < self.args.min_allele_prevalence_fractions[region]:  # always skip everybody that's super uncommon
-                    pass  # don't keep it
-                elif ig == 0:  # keep the first one from this class
-                    genes_to_keep.add(gfo['gene'])
-                    kept_this_class.append(gfo['gene'])
-                elif utils.hamming_distance(gclass[0]['seq'], gclass[ig]['seq']) == 0:  # don't keep it if it's indistinguishable from the most common one (the matches are probably mostly really the best one)
-                    pass  # don't keep it
-                elif len(kept_this_class) < self.alleles_per_group:  # always keep the most common <self.alleles_per_group> in each class [note: defaults to 1 if looking for new alleles, otherwise 2]
-                    genes_to_keep.add(gfo['gene'])
-                    kept_this_class.append(gfo['gene'])
-                else:
-                    pass  # don't keep it
-
                 if debug and gfo['gene'] in genes_to_keep:
-                    snpstr = ' ' if ig == 0 else '(%d)' % utils.hamming_distance(gclass[0]['seq'], gfo['seq'])  # only happens if we keep more than one from this class
+                    snpstr = ' ' if ig == 0 else '(%d)' % (self.v_distance(gclass[0]['gene'], gfo['gene']) if region == 'v' else utils.hamming_distance(gclass[0]['seq'], gfo['seq']))  # only happens if we keep more than one from this class
                     print('\n      %s%-s  %7s%s  %-3s' % ('- ' if ig > 0 else '  ', utils.color_gene(gfo['gene'], width=20), count_str(gfo['counts']), simcountstr(gfo['gene'], '4'), snpstr), end=' ')
             if debug:
                 if len(kept_this_class) == 0:

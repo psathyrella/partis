@@ -4263,6 +4263,24 @@ def hamming_distance(seq1, seq2, extra_bases=None, return_len_excluding_ambig=Fa
         return distance
 
 # ----------------------------------------------------------------------------------------
+def n_mismatches_best_shift(seq1, seq2, max_shift=6):  # fewest mismatches between <seq1> and <seq2> over their overlap, for any shift of one against the other up to <max_shift>, without aligning (e.g. for alleles of different length, which mostly differ by a few bases at one end). Like hamming_distance(), skips ambiguous bases and gaps. A shift drops up to <max_shift> positions at one end from the comparison, so a difference within that distance of an end can go uncounted.
+    skip_chars = set(all_ambiguous_bases + gap_chars)
+    check_skips = len(skip_chars & (set(seq1) | set(seq2))) > 0
+    best = None
+    for shift in range(-max_shift, max_shift + 1):
+        lo, hi = max(0, -shift), min(len(seq1), len(seq2) - shift)
+        if hi <= lo:
+            raise Exception('no overlap between sequences of length %d and %d with shift %d' % (len(seq1), len(seq2), shift))
+        pairs = zip(seq1[lo : hi], seq2[lo + shift : hi + shift])
+        if check_skips:
+            nmm = sum(1 for c1, c2 in pairs if c1 != c2 and c1 not in skip_chars and c2 not in skip_chars)
+        else:
+            nmm = sum(c1 != c2 for c1, c2 in pairs)
+        if best is None or nmm < best:
+            best = nmm
+    return best
+
+# ----------------------------------------------------------------------------------------
 def hamming_fraction(seq1, seq2, extra_bases=None, also_return_distance=False, amino_acid=False, align_if_necessary=False):  # NOTE use hamming_distance() to get the positions (yeah, I should eventually add it here as well)
     distance, len_excluding_ambig = hamming_distance(seq1, seq2, extra_bases=extra_bases, return_len_excluding_ambig=True, amino_acid=amino_acid, align_if_necessary=align_if_necessary)
 
