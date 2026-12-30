@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-# I1, second version: test every allele that removal kept for presence, after the prototype and the link.
+# the neighbour test (called I1 before 2026-12-30), second version: test every allele that removal kept for presence, after the prototype and the link.
 # For each kept allele X with reads, and each other allele N in the final set (kept, new, or re-added by the link) of the same length within --max-snps
 # visible differences: pool the reads assigned to X and to N's template, express every read relative to N's sequence, and test X's bases at the
 # positions where X and N differ as a new allele of N (stage 3, null rates fitted with rho = 0, as in link.py). X stays if some test passes, or if it
@@ -93,16 +93,16 @@ for X in sorted(g for g in final if g in kept and len(reads_by_gene[g]) >= min_r
         above = [rr for rr in rgrid if 2 * (nll(rr + (1 - rr) * p1, nb, kb) - lbest) > 3.84]
         rho_up = above[0] if len(above) > 0 else 1.
         if args.plotdir is not None and (rho_up < 0.3 or rho_up < args.min_rho):  # tests near or below the bound
-            protoplots.fit_plot(args.plotdir, 'i1/' + protoplots.sanitize(X), 'vs-' + N, 'I1: ' + X,
-                                'I1: kept %s against %s (%d pooled reads of %s and %s\'s template; %d have all of %s\'s %d bases)' % (X, N, len(pooled), X, N, int(kb.sum()), X, len(S)),
+            protoplots.fit_plot(args.plotdir, 'i1/' + protoplots.sanitize(X), 'vs-' + N, 'neighbour test: ' + X,
+                                'neighbour test: kept %s against %s (%d pooled reads of %s and %s\'s template; %d have all of %s\'s %d bases)' % (X, N, len(pooled), X, N, int(kb.sum()), X, len(S)),
                                 nb, kb, p0, rho + (1 - rho) * p1,
                                 ['bases of %s: %s' % (X, ' '.join('%d%s' % pb for pb in S)), 'rho  %.3f' % rho, '95%% upper bound on rho  %.3f' % rho_up, 'b = %.2f' % args.min_rho],
                                 ('%s EXPLAINED by %s: upper bound %.3f < b' % (X, N, rho_up)) if rho_up < args.min_rho else ('not explained by %s: upper bound %.3f >= b' % (N, rho_up)),
-                                'fraction of pooled reads with $\\bf{all}$ of %s\'s bases' % X, 'I1: kept %s tested against %s' % (X, N),
+                                'fraction of pooled reads with $\\bf{all}$ of %s\'s bases' % X, 'neighbour test: kept %s tested against %s' % (X, N),
                                 null_label='%s\'s reads with SHM only (no %s), each position at its w fitted with rho = 0' % (N, X), alt_label='share rho from %s, plus SHM at each position\'s w fitted with rho free (a separate fit)' % X)
             rg = numpy.linspace(0., 1., 401)
-            protoplots.profile_plot(args.plotdir, 'i1/' + protoplots.sanitize(X), 'vs-' + N + '-profile', 'I1: ' + X, 'I1: kept %s against %s: profile likelihood of rho' % (X, N),
-                                    rg, [nll(rr + (1 - rr) * p1, nb, kb) - lbest for rr in rg], rho, rho_up, args.min_rho, 'I1: %s against %s, profile likelihood of rho' % (X, N))
+            protoplots.profile_plot(args.plotdir, 'i1/' + protoplots.sanitize(X), 'vs-' + N + '-profile', 'neighbour test: ' + X, 'neighbour test: kept %s against %s: profile likelihood of rho' % (X, N),
+                                    rg, [nll(rr + (1 - rr) * p1, nb, kb) - lbest for rr in rg], rho, rho_up, args.min_rho, 'neighbour test: %s against %s, profile likelihood of rho' % (X, N))
         tests.append({'N' : N, 'n_snps' : len(D), 'rho' : rho, 'rho_up' : float(rho_up), 'lr' : lr, 'n_all' : int(kb.sum()), 'n_pooled' : len(pooled),
                       'explained' : bool(rho_up < args.min_rho)})
     present = not any(t['explained'] for t in tests)  # removed only if some neighbour confidently explains its reads; too few reads to tell means it stays
@@ -114,5 +114,5 @@ proto['i1_results'] = results
 json.dump(proto, open(outfname, 'w'), default=lambda o: o.item() if hasattr(o, 'item') else str(o))
 print('%d kept alleles tested, %d removed: %s' % (len(results), len(remove), ' '.join(remove)))
 if args.plotdir is not None:
-    protoplots.write_index(args.plotdir, 'I1: kept alleles tested against their neighbours', 'For each kept allele, each neighbour within %d SNPs whose 95%% upper bound on rho is below 0.3: the fit, and the profile likelihood of rho, with b = %.2f. Alleles I1 removed come first. Run: %s' % (args.max_snps, args.min_rho, ' '.join(sys.argv[1:])),
-                          summaries={'I1: ' + X : (int(not r['present']), ('REMOVED' if not r['present'] else 'kept') + '; lowest upper bound %.3f' % min([t['rho_up'] for t in r['tests']] or [1.])) for X, r in results.items()})
+    protoplots.write_index(args.plotdir, 'neighbour test: kept alleles tested against their neighbours', 'For each kept allele, each neighbour within %d SNPs whose 95%% upper bound on rho is below 0.3: the fit, and the profile likelihood of rho, with b = %.2f. Alleles the neighbour test removed come first. Run: %s' % (args.max_snps, args.min_rho, ' '.join(sys.argv[1:])),
+                          summaries={'neighbour test: ' + X : (int(not r['present']), ('REMOVED' if not r['present'] else 'kept') + '; lowest upper bound %.3f' % min([t['rho_up'] for t in r['tests']] or [1.])) for X, r in results.items()})

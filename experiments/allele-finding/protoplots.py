@@ -1,4 +1,4 @@
-# plots for the allele-finding prototype (levelfree-frozen8.py), the link (link.py) and I1 (i1v2.py), written when --plotdir is set
+# plots for the allele-finding prototype (levelfree-frozen8.py), the link (link.py) and the neighbour test (i1v2.py), written when --plotdir is set
 import os, re, html
 import numpy
 import matplotlib
@@ -86,7 +86,7 @@ def fit_plot(plotdir, subdir, fname, section, title, n, k, p_null, p_alt, lines,
     _text(axt, lines + ['', verdict])
     _save(fig, plotdir, subdir, fname, section, caption)
 
-def profile_plot(plotdir, subdir, fname, section, title, rgrid, dnll, rho_hat, rho_up, bound, caption):  # I1: profile likelihood of rho
+def profile_plot(plotdir, subdir, fname, section, title, rgrid, dnll, rho_hat, rho_up, bound, caption):  # the neighbour test: profile likelihood of rho
     fig, ax = plt.subplots(figsize=(8, 5))
     ax.plot(rgrid, 2 * numpy.asarray(dnll), '-', color='black', lw=2, label='2 x (negative log likelihood - minimum)')
     ax.axhline(3.84, ls=':', color='grey', label='3.84 (95% bound)')
@@ -141,7 +141,7 @@ def write_index(plotdir, title, intro, summaries=None):
     os.makedirs(os.path.join(plotdir, 'pages'), exist_ok=True)
     head = '<html><head><meta charset="utf-8"><title>%s</title></head><body style="font-family:sans-serif;max-width:1300px">\n'
     with open(os.path.join(plotdir, 'index.html'), 'w') as f:
-        f.write(head % html.escape(title) + '<h1>%s</h1>\n<p>%s</p>\n<p>Thumbnails: the decision plots (stage 3, template test, link tests, I1 fits); click one for the full plot, or the name for every plot of that section.</p>\n<table border="1" cellpadding="4" style="border-collapse:collapse">\n<tr><th>section</th><th>result</th><th>decision plots</th></tr>\n' % (html.escape(title), intro))
+        f.write(head % html.escape(title) + '<h1>%s</h1>\n<p>%s</p>\n<p>Thumbnails: the decision plots (stage 3, template test, link tests, the neighbour test fits); click one for the full plot, or the name for every plot of that section.</p>\n<table border="1" cellpadding="4" style="border-collapse:collapse">\n<tr><th>section</th><th>result</th><th>decision plots</th></tr>\n' % (html.escape(title), intro))
         for s in secs:
             n = sum(1 for s2, _, _ in items if s2 == s)
             thumbs = ''.join('<a href="%s"><img src="%s" height="140" loading="lazy" title="%s"></a> ' % (path, path.replace('.svg', '-thumb.png'), html.escape(cap))

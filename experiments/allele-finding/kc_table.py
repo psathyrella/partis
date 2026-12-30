@@ -1,5 +1,5 @@
 # keep every read (kc) vs not, on the new baseline (pooled h(x), w <= 50, stage 1 LR 3), the 192 #500 runs in the -vsearch-rec dirs:
-# missing / spurious (spurious added by finding) after I1, by sample kind and size. kc_table.py [tagA tagB]
+# missing / spurious (spurious added by finding) after the neighbour test, by sample kind and size. kc_table.py [tagA tagB]
 import json, glob, sys, collections
 tA, tB = (sys.argv[1:3] if len(sys.argv) > 2 else ['phl3', 'kcphl3'])
 dirs = [l.strip() for l in open('/tmp/dralph/alrm/af/kc-ratio-dirs.txt')]

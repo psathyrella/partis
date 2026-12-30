@@ -1,4 +1,4 @@
-# one small table per change over the whole simulation grid, #500 only: whole repertoires (prototype + link + I1, 192 runs: singleton and clonal,
+# one small table per change over the whole simulation grid, #500 only: whole repertoires (prototype + link + the neighbour test, 192 runs: singleton and clonal,
 # real-set and generated-set, 20,000 / 5,000 / 2,000 reads) and af1 (prototype only, 264 runs at full size, 2,000 and 500 reads); missing / spurious summed
 # full_grid.py <variant> ...   variants: own (template's own h(x), score-post2.json), pw2, wl, pwl, wl25 ... ; any other tag t reads score-<t>.json
 # Whole repertoires also scored on present alleles only: a simulated allele with no reads in the sample (truth/out) counts as absent, so keeping it is

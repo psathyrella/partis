@@ -44,7 +44,7 @@ parser.add_argument('--groups-all', action='store_true', help='with --keep-clone
 parser.add_argument('--cross-closest', action='store_true', help='(with --pooled-h) after the first pass, move each read to another template if that template or one of its first-pass new alleles is strictly closer to the read than its own template (same length, within --max-snps)')
 parser.add_argument('--stage3-null-w0', action='store_true', help='stage 3: the SHM-only explanation (rho = 0) uses each position\'s rate fitted with rho = 0 in stage 1 (w0), as the link does, rather than the rate fitted with rho free (w1)')
 parser.add_argument('--pooled-h', action='store_true', help='measure the shared SHM shape h(x) once from every gene\'s reads (each gene\'s h(x) weighted by its reads at each x), instead of from each template\'s own reads; each (position, base) keeps its own w')
-parser.add_argument('--max-w', type=float, help='upper limit on w, each (position, base)\'s SHM rate relative to h(x), in every fit (stage 1, stage 3, template test, and the link and I1, which use these fits); without it w is searched up to e^6 = 403 in stage 1 and e^10 in the template test')
+parser.add_argument('--max-w', type=float, help='upper limit on w, each (position, base)\'s SHM rate relative to h(x), in every fit (stage 1, stage 3, template test, and the link and the neighbour test, which use these fits); without it w is searched up to e^6 = 403 in stage 1 and e^10 in the template test')
 parser.add_argument('--plotdir', help='if set, write plots of every step (h(x), stage 1, stage 3, template test, clone collapse) and an index.html here')
 args = parser.parse_args()
 
@@ -512,7 +512,7 @@ def plot_stage1(template, tseq, s1, hx, flagged, nk, nreads, rtag, rtitle):  # s
                             null_label='SHM only (rho = 0), w = %.3g' % fo['w0'],
                             alt_label='share rho = %.3f from x = %d, plus SHM, w = %.3g (a separate fit)' % (fo['rho'], fo['jstart'], fo['w1']))
 
-def sample_uids():  # every read, or the random subsample --subsample (the same one in the prototype, the link and I1)
+def sample_uids():  # every read, or the random subsample --subsample (the same one in the prototype, the link and the neighbour test)
     uids = sorted(rec['reads'])
     if args.subsample is not None and args.subsample < len(uids):
         numpy.random.seed(args.seed)
@@ -590,7 +590,7 @@ if args.pooled_h:  # first pass with each template's own h(x), only to find the 
     set_pooled_h(reads_by_allele(first))
 
 result = {'genes' : {}, 'groups' : all_groups, 'n_reads' : len(uids)}
-if len(POOLED_H) > 0:  # the pooled h(x) the fits used, so the link and I1 can use the same one (--proto-pooled-h there)
+if len(POOLED_H) > 0:  # the pooled h(x) the fits used, so the link and the neighbour test can use the same one (--proto-pooled-h there)
     result['pooled_h'] = {k : [float(x) for x in v] for k, v in POOLED_H.items()}
 if args.rho_floor_quantile is not None:  # first pass: stage 1 on every gene, for the sample's background distribution of rho
     all_rho = []
@@ -614,7 +614,7 @@ if args.plotdir is not None:
         gs = [len(g) for g in rec['groups']]
         used = [len(g) if args.keep_clone_reads else sum(1 for u in g if u in chosen) for g in rec['groups']]
         protoplots.collapse_plot(args.plotdir, gs, used, 'every read kept, shared positions not observed' if args.keep_clone_reads else 'main\'s keep rule')
-    protoplots.write_index(args.plotdir, 'allele-finding prototype', 'Per template: h(x); stage 1 for the flagged (position, base), at most 20, largest LR first; stage 3 for each group of positions; and the template test when a new allele was called. Templates with a new allele, or removed, come first. The link and I1 write theirs to <a href="link/index.html">link/</a> and <a href="i1/index.html">i1/</a> when given --plotdir there. Run: %s' % ' '.join(sys.argv[1:]),
+    protoplots.write_index(args.plotdir, 'allele-finding prototype', 'Per template: h(x); stage 1 for the flagged (position, base), at most 20, largest LR first; stage 3 for each group of positions; and the template test when a new allele was called. Templates with a new allele, or removed, come first. The link and the neighbour test write theirs to <a href="link/index.html">link/</a> and <a href="i1/index.html">i1/</a> when given --plotdir there. Run: %s' % ' '.join(sys.argv[1:]),
                           summaries={g : (len(gfo['new']) + (not gfo['keep_template']), '%d reads; new alleles: %s; template %s' % (gfo['n_reads'], ', '.join('+' + '.'.join('%d%s' % tuple(pb) for pb in na['snps']) for na in gfo['new']) or 'none', 'kept' if gfo['keep_template'] else 'REMOVED')) for g, gfo in result['genes'].items()})
 if args.outfname is not None:
     json.dump(result, open(args.outfname, 'w'), default=lambda o: o.item() if hasattr(o, 'item') else str(o))
