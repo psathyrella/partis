@@ -82,8 +82,10 @@ def simulate(args):
     # glutils.print_glfo(sglfo)
 
     # run simulation
-    def subcmd(n_events, outfname, mut_mult, seed):
+    def subcmd(n_events, outfname, mut_mult, seed, shm_dir=None):
         sstr = cmd_str + ' --n-sim-events %d --outfname %s' % (n_events, outfname)
+        if shm_dir is not None:  # argparse keeps the last --shm-parameter-dir
+            sstr += ' --shm-parameter-dir ' + shm_dir
         if mut_mult is not None:
             sstr += ' --mutation-multiplier ' + str(mut_mult)
         if seed is not None:
@@ -94,7 +96,7 @@ def simulate(args):
     else:  # simulate an unmutated fraction of the events separately (mutation multiplier 0), with the same germline set and prevalences, then merge, so the distribution of mutation counts has a spike at zero like a real repertoire with naive cells
         n_unmutated = int(round(args.unmutated_fraction * args.n_sim_events))
         subfos = [(args.n_sim_events - n_unmutated, utils.insert_before_suffix('-mutated', args.simfname), args.mut_mult, args.seed),
-                  (n_unmutated, utils.insert_before_suffix('-unmutated', args.simfname), 0, None if args.seed is None else args.seed + 1000000)]
+                  (n_unmutated, utils.insert_before_suffix('-unmutated', args.simfname), args.unmutated_mutation_multiplier, None if args.seed is None else args.seed + 1000000, args.unmutated_shm_parameter_dir)]
         for sfo in subfos:
             if sfo[0] > 0:
                 utils.simplerun(subcmd(*sfo), dryrun=args.dryrun)
@@ -447,6 +449,8 @@ parser.add_argument('--n-sim-alleles-per-gene', default='::', help='see bin/part
 parser.add_argument('--min-sim-allele-prevalence-freq', default=glutils.default_min_allele_prevalence_freq, type=float, help='see bin/partis --help')
 parser.add_argument('--allele-prevalence-freqs', help='colon-separated list of allele prevalence frequencies, including newly-generated snpd genes (ordered alphabetically)')
 parser.add_argument('--dont-remove-template-genes', action='store_true', help='when generating snps, *don\'t* remove the original gene before simulation')  # NOTE template gene removal is the default for glutils.generate_germline_set
+parser.add_argument('--unmutated-mutation-multiplier', type=float, default=0., help='mutation multiplier for the --unmutated-fraction events (default 0, i.e. no SHM). A small value with a naive sample\'s --unmutated-shm-parameter-dir gives a naive component with a few mutations, as real naive cells have from SHM and sequencing error')
+parser.add_argument('--unmutated-shm-parameter-dir', help='shm parameter dir for the --unmutated-fraction events (default: --shm-parameter-dir)')
 parser.add_argument('--mut-mult', type=float, help='DO NOT USE use --mutation-multiplier (see below)')
 parser.add_argument('--unmutated-fraction', type=float, default=0., help='simulate this fraction of the events with no SHM (mutation multiplier 0), and the rest with --mutation-multiplier, then merge them, so that the distribution of mutation counts has the spike at zero that real repertoires with naive cells have')
 parser.add_argument('--shm-parameter-dir', help='shm parameter dir for simulation (default: the pooled scratch parameter dir for --locus, see data/recombinator/scratch-parameters/README.md)')
