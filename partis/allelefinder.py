@@ -92,6 +92,8 @@ class AlleleFinder(object):
         self.n_big_del_skipped = {s : {} for s in self.n_bases_to_exclude}
 
         self.n_fits = 0
+        self.record = {'positions' : [], 'candidates' : [], 'calls' : [], 'counts' : {}, 'reads' : {}, 'chosen' : [], 'groups' : [], 'naive' : {}, 'groups_all' : []}  # EXPERIMENT: written to $PARTIS_AF_RECORD if set ('groups': collapse's clone groups; 'naive': each used read's sw naive seq and cdr3 length; 'groups_all': groups of every read, including those with more than n_max_mutations, recorded only, with vsearch collapse)
+        self.record_highmut = set()  # EXPERIMENT: reads skipped only for having more than n_max_mutations
 
         self.default_initial_glfo = None
         if self.args.default_initial_germline_dir is not None:  # if this is set, we want to take any new allele names from this directory's glfo if they're in there
@@ -226,6 +228,10 @@ class AlleleFinder(object):
                         print('    %4d    %5.3f' % (dlen, float(running_sum) / total_obs))
                     if float(running_sum) / total_obs > 1. - self.fraction_of_seqs_to_exclude:  # if we've already added deletion lengths accounting for most of the sequences, ignore the rest of 'em
                         break
+                if os.getenv('PARTIS_AF_MAX_EXCLUSION') is not None:  # EXPERIMENT (P17): cap the exclusion, so the few reads with longer deletions are dropped instead of hiding the end of the gene
+                    self.n_bases_to_exclude[side][gene] = min(self.n_bases_to_exclude[side][gene], int(os.getenv('PARTIS_AF_MAX_EXCLUSION')))
+                if side == '3p' and os.getenv('PARTIS_AF_MAX_EXCLUSION_3P') is not None:  # EXPERIMENT (P17): the same, on the 3' side only
+                    self.n_bases_to_exclude[side][gene] = min(self.n_bases_to_exclude[side][gene], int(os.getenv('PARTIS_AF_MAX_EXCLUSION_3P')))
                 if debug > 1:
                     print('     choose', self.n_bases_to_exclude[side][gene])
 
@@ -283,6 +289,8 @@ class AlleleFinder(object):
         #         assert query_seq[ipos - self.n_bases_to_exclude['5p'][gene]] == full_gl_seq[ipos]
 
         self.seq_info[info['unique_ids'][0]] = {'n_mutes' : n_mutes, 'positions' : set(muted_positions), 'gl_seq' : germline_seq, 'qr_seq' : query_seq}
+        if os.getenv('PARTIS_AF_RECORD') is not None:  # EXPERIMENT: per-read mutations (position in the full germline, read base), before the >n_max_mutations cut
+            self.record['reads'][info['unique_ids'][0]] = [gene, n_mutes, [[p, query_seq[p - self.n_bases_to_exclude['5p'][gene]]] for p in sorted(muted_positions)]]
 
     # ----------------------------------------------------------------------------------------
     def skip_query(self, uid, info):  # and fill self.seq_info
@@ -303,6 +311,8 @@ class AlleleFinder(object):
 
         if self.seq_info[uid]['n_mutes'] > self.args.n_max_mutations_per_segment:
             self.n_seqs_too_highly_mutated[gene] += 1
+            if os.getenv('PARTIS_AF_RECORD') is not None:  # EXPERIMENT: remembered, to record collapse groups of every read ('groups_all')
+                self.record_highmut.add(uid)
             return True
 
         return False
@@ -310,6 +320,7 @@ class AlleleFinder(object):
     # ----------------------------------------------------------------------------------------
     def increment_query(self, uid, gene):
         self.gene_obs_counts[gene] += 1
+        self.record['chosen'].append(uid)
 
         n_mutes, germline_seq, query_seq = [self.seq_info[uid][tn] for tn in ['n_mutes', 'gl_seq', 'qr_seq']]  # historical...
         self.overall_mute_counts.fill(n_mutes)  # NOTE this is almost the same as the hists in mutefreqer.py, except those divide by sequence length, and more importantly, they don't make sure all the sequences are the same length (i.e. the base exclusions stuff)
@@ -503,10 +514,16 @@ class AlleleFinder(object):
 
     # ----------------------------------------------------------------------------------------
     def is_a_candidate(self, candidfo, debug=False):
+        result = self.is_a_candidate_inner(candidfo, debug=debug)
+        self.record['candidates'].append({'istart' : candidfo['istart'], 'positions' : list(candidfo['positions']), 'min_ratio' : candidfo['min_snp_ratio'], 'mean_ratio' : candidfo['mean_snp_ratio'], 'result' : self.last_cand_reason})
+        return result
+    def is_a_candidate_inner(self, candidfo, debug=False):
+        self.last_cand_reason = 'min ratio'
         if candidfo['min_snp_ratio'] < self.min_min_candidate_ratio:  # worst snp candidate has to be pretty good on its own
             if debug:
                 print('    min snp ratio %s too small (less than %s)' % (fstr(candidfo['min_snp_ratio']), fstr(self.min_min_candidate_ratio)), end=' ')
             return False
+        self.last_cand_reason = 'mean ratio'
         if candidfo['mean_snp_ratio'] < self.min_mean_candidate_ratio:  # mean of snp candidate ratios has to be even better
             if debug:
                 print('    mean snp ratio %s too small (less than %s)' % (fstr(candidfo['mean_snp_ratio']), fstr(self.min_mean_candidate_ratio)), end=' ')
@@ -514,6 +531,7 @@ class AlleleFinder(object):
 
         # make sure all the snp positions have similar fits (the bin totals for all snp positions should be highly correlated, since they should ~all be present in ~all sequences [that stem from the new allele])
         # NOTE that with multiple multi-snp new alleles that share some, but not all, positions, we don't expect consistency. In particular, at shared positions, the nsnp bin for the other allele will be high, and the prevalence will be off.
+        self.last_cand_reason = 'inconsistent discontinuities'
         for pos_1, pos_2 in itertools.combinations(candidfo['positions'], 2):
             fitfo_1, fitfo_2 = candidfo['fitfos'][pos_1], candidfo['fitfos'][pos_2]
             if not self.consistent_discontinuities(fitfo_1['onefo'], fitfo_2['onefo'], candidfo['istart'], debug=self.dbgfcn(pos_1, candidfo['istart'], pos_2=pos_2)):
@@ -534,6 +552,7 @@ class AlleleFinder(object):
             #         self.consistent_fits(fitfo_1['prefo'], fitfo_2['prefo'], factor=self.max_consistent_candidate_fit_sigma, debug=True)
             #     return False
 
+        self.last_cand_reason = 'candidate'
         if debug:
             print('    candidate', end=' ')
         return True
@@ -713,6 +732,7 @@ class AlleleFinder(object):
         big_y_icpt_bounds = self.get_big_y_icpt_bounds(big_y_icpt, big_y_icpt_err)  # (big_y_icpt - 1.5*big_y_icpt_err, big_y_icpt + 1.5*big_y_icpt_err)  # we want the bounds to be lenient enough to accomodate non-zero slopes (in the future, we could do something cleverer like extrapolating with the slope of the line to x=0)
 
         def returnfcn(label):
+            self.record['positions'].append({'gene' : gene, 'istart' : istart, 'pos' : pos, 'result' : label})
             if dbg:
                 print(label)
                 return False  # keep going (don't skip it) if it's a dbg pos/istart
@@ -800,6 +820,8 @@ class AlleleFinder(object):
                     return
 
         # add it as a candidate
+        self.record['positions'].append({'gene' : gene, 'istart' : istart, 'pos' : pos, 'result' : 'candidate', 'ratio' : ratio, 'one' : onefit['residuals_over_ndof'], 'two' : twofit_residuals_over_ndof,
+                                         'post_slope' : postfit['slope'], 'post_icpt' : postfit['y_icpt'], 'pre_slope' : prefit['slope']})
         candidate_ratios[pos] = ratio
         residfo[pos] = {'onefo' : onefit, 'prefo' : prefit, 'postfo' : postfit, 'twofo' : {'residuals_over_ndof' : twofit_residuals_over_ndof}}
         if dbg or candidate_ratios[pos] > self.min_min_candidate_ratio_to_plot:
@@ -924,6 +946,8 @@ class AlleleFinder(object):
             # print '          %s%s   %s' % (old_seq_for_cf, old_len_str, utils.color_gene(template_gene))
             # print '          %s%s   %s' % (utils.color_mutants(old_seq_for_cf, new_seq_for_cf), new_len_str, utils.color_gene(final_name))
 
+        self.record['calls'].append({'template' : template_gene, 'gene' : final_name, 'seq' : new_seq, 'istart' : n_candidate_snps, 'positions' : sorted(mutfo), 'remove_template' : remove_template,
+                                     'post' : {p : {k : candidfo['fitfos'][p]['postfo'][k] for k in ['slope', 'slope_err', 'y_icpt', 'y_icpt_err']} for p in candidfo['fitfos']}})
         # and add it to the list of new alleles for this gene
         self.inferred_allele_info.append({
             'template-gene' : template_gene,  # the "immediate" template, not the ancestral one
@@ -987,6 +1011,23 @@ class AlleleFinder(object):
         print('%s: looking for new alleles among %d gene%s (%d genes didn\'t have enough counts)' % (utils.color('blue', 'try ' + str(self.itry)), len(genes_to_use), utils.plural(len(genes_to_use)), len(self.counts) - len(genes_to_use)))
 
     # ----------------------------------------------------------------------------------------
+    def vsearch_clusters(self, swfo, gene_queries, all_queries):  # EXPERIMENT (PARTIS_AF_COLLAPSE=vsearch): same as partitiondriver's naive vsearch clustering, but on sw naive seqs, with the threshold from the sw mean mutation freq
+        if not hasattr(self, 'vsearch_threshold'):
+            mfreq = numpy.mean([swfo[q]['mut_freqs'][0] for q in all_queries])
+            self.vsearch_threshold = utils.get_naive_hamming_bounds('naive-vsearch', overall_mute_freq=mfreq)[0]
+            print('    clone collapse with vsearch: mean sw mut freq %.3f, threshold %.3f' % (mfreq, self.vsearch_threshold))
+        clusters = []
+        for cdr3_length, cqueries in itertools.groupby(sorted(gene_queries, key=lambda q: swfo[q]['cdr3_length']), key=lambda q: swfo[q]['cdr3_length']):
+            groups = utils.group_seqs_by_value(list(cqueries), lambda q: swfo[q]['naive_seq'])  # identical naive seqs first
+            if len(groups) == 1:
+                clusters += groups
+                continue
+            seqdict = {'g%d' % i : swfo[g[0]]['naive_seq'] for i, g in enumerate(groups)}
+            for hcluster in utils.run_vsearch('cluster', seqdict, self.args.workdir + '/af-vsearch', self.vsearch_threshold, vsearch_binary=self.args.vsearch_binary):  # returns the partition, for 'cluster'
+                clusters.append([q for h in hcluster for q in groups[int(h[1:])]])
+        return clusters
+
+    # ----------------------------------------------------------------------------------------
     def increment_and_finalize(self, swfo, debug=False):
         assert not self.finalized
         start = time.time()
@@ -1009,16 +1050,28 @@ class AlleleFinder(object):
             return swfo[q][self.region + '_gene']
         for gene, gene_queries in itertools.groupby(sorted(queries_to_use, key=keyfunc), key=keyfunc):
             gene_queries = list(gene_queries)  # otherwise i can't print the length down there...
-            clusters = utils.collapse_naive_seqs(swfo, queries=gene_queries)
+            if os.getenv('PARTIS_AF_COLLAPSE') == 'vsearch':  # EXPERIMENT: cluster smith-waterman naive seqs with vsearch at partis's naive-vsearch threshold, instead of grouping identical naive seqs (which splits clones)
+                clusters = self.vsearch_clusters(swfo, gene_queries, queries_to_use)
+            else:
+                clusters = utils.collapse_naive_seqs(swfo, queries=gene_queries)
             n_representatives = 0
             for cluster in clusters:
+                if os.getenv('PARTIS_AF_RECORD') is not None:  # EXPERIMENT
+                    self.record['groups'].append(list(cluster))
+                    for q in cluster:
+                        self.record['naive'][q] = [swfo[q]['naive_seq'], swfo[q]['cdr3_length']]
                 cluster_representatives = self.choose_cluster_representatives(swfo, cluster)
                 for qchosen in cluster_representatives:
                     self.increment_query(qchosen, swfo[qchosen][self.region + '_gene'])
                 n_representatives += len(cluster_representatives)
             n_total_clusters += len(clusters)
+            if os.getenv('PARTIS_AF_RECORD') is not None and os.getenv('PARTIS_AF_COLLAPSE') == 'vsearch':  # EXPERIMENT: record only; the groups used above are unchanged
+                self.record['groups_all'] += self.vsearch_clusters(swfo, gene_queries + [q for q in self.record_highmut if keyfunc(q) == gene], queries_to_use)
             if debug:
                 print('      %s %6d  %6d    %6d' % (utils.color_gene(gene, width=15), len(gene_queries), len(clusters), n_representatives))
+        if os.getenv('PARTIS_AF_RECORD') is not None and os.getenv('PARTIS_AF_COLLAPSE') == 'vsearch' and len(queries_to_use) > 0:  # EXPERIMENT: genes whose reads all have more than n_max_mutations
+            for gene in sorted(set(keyfunc(q) for q in self.record_highmut) - set(keyfunc(q) for q in queries_to_use)):
+                self.record['groups_all'] += self.vsearch_clusters(swfo, [q for q in self.record_highmut if keyfunc(q) == gene], queries_to_use)
         if debug:
             print('    %d seqs chosen to represent %d clones with %d total seqs' % (sum(self.n_clonal_representatives.values()), n_total_clusters, len(queries_to_use)))
 
@@ -1096,6 +1149,14 @@ class AlleleFinder(object):
                 print('    no new alleles')
             print('  allele finding: %d fits in %.1f sec' % (self.n_fits, time.time()-start))
 
+        if os.getenv('PARTIS_AF_RECORD') is not None:  # EXPERIMENT
+            import json
+            for gene in self.counts:
+                self.record['counts'][gene] = {'per_gene_mute_counts' : list(self.per_gene_mute_counts[gene].bin_contents) if gene in self.per_gene_mute_counts else None,
+                                               'positions' : {str(pos) : {str(b) : {k : v for k, v in self.counts[gene][pos][b].items()} for b in self.counts[gene][pos]} for pos in self.counts[gene]},
+                                               'n_bases_to_exclude' : {s : self.n_bases_to_exclude[s].get(gene) for s in self.n_bases_to_exclude}}
+            with open(os.getenv('PARTIS_AF_RECORD'), 'w') as rfile:
+                json.dump(self.record, rfile, default=float)
         self.finalized = True
         return self.new_allele_info
 
