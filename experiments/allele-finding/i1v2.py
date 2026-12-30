@@ -98,8 +98,8 @@ for X in sorted(g for g in final if g in kept and len(reads_by_gene[g]) >= min_r
                                 nb, kb, p0, rho + (1 - rho) * p1,
                                 ['bases of %s: %s' % (X, ' '.join('%d%s' % pb for pb in S)), 'rho  %.3f' % rho, '95%% upper bound on rho  %.3f' % rho_up, 'b = %.2f' % args.min_rho],
                                 ('%s EXPLAINED by %s: upper bound %.3f < b' % (X, N, rho_up)) if rho_up < args.min_rho else ('not explained by %s: upper bound %.3f >= b' % (N, rho_up)),
-                                'fraction of pooled reads with all of %s\'s bases' % X, 'I1: kept %s tested against %s' % (X, N),
-                                null_label='%s\'s reads with SHM only (no %s)' % (N, X), alt_label='share rho from %s, plus SHM' % X)
+                                'fraction of pooled reads with $\\bf{all}$ of %s\'s bases' % X, 'I1: kept %s tested against %s' % (X, N),
+                                null_label='%s\'s reads with SHM only (no %s), each position at its w fitted with rho = 0' % (N, X), alt_label='share rho from %s, plus SHM at each position\'s w fitted with rho free (a separate fit)' % X)
             rg = numpy.linspace(0., 1., 401)
             protoplots.profile_plot(args.plotdir, 'i1/' + protoplots.sanitize(X), 'vs-' + N + '-profile', 'I1: ' + X, 'I1: kept %s against %s: profile likelihood of rho' % (X, N),
                                     rg, [nll(rr + (1 - rr) * p1, nb, kb) - lbest for rr in rg], rho, rho_up, args.min_rho, 'I1: %s against %s, profile likelihood of rho' % (X, N))

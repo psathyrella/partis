@@ -116,8 +116,8 @@ for T in sorted(reads_by_gene):
                                     'link: removed allele %s as a new allele of kept %s (%d of %d reads have all %d of its bases)' % (Rp, T, s3['n_all'], len(reads), len(S)),
                                     s3['n'], s3['k'], s3['p0'], s3['p1'],
                                     ['bases: %s' % ' '.join('%d%s' % pb for pb in S), 'rho  %.3f  (min %.2f)' % (s3['rho'], args.min_rho), 'LR   %.1f  (min %.0f)' % (s3['lr'], args.min_lr), 'reads with all its bases: %d (min %d)' % (s3['n_all'], MIN_CARRY)],
-                                    why, 'fraction of reads with all of %s\'s bases' % Rp, 'link: removed allele %s tested against kept %s' % (Rp, T),
-                                    null_label='SHM only: each position at its rate fitted with rho = 0', alt_label='share rho from %s, plus SHM' % Rp)
+                                    why, 'fraction of reads with $\\bf{all}$ of %s\'s bases' % Rp, 'link: removed allele %s tested against kept %s' % (Rp, T),
+                                    null_label='SHM only: each position at its w fitted with rho = 0', alt_label='share rho from %s, plus SHM at each position\'s w fitted with rho free (a separate fit)' % Rp)
         if R is None:
             break
         best[R] = dict(T=T, S=cands[R], rho=res[R]['rho'], lr=res[R]['lr'], n_reads=len(reads))

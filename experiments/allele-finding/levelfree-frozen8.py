@@ -372,7 +372,7 @@ def template_test(allS, reads, xmax, hx):  # is the template present? reads carr
         if best is None or r1.fun < best.fun:
             best = r1
     curves = {'n' : n, 'k' : k, 'p0' : pnull(math.exp(r0.x)), 'p1' : best.x[0] + (1 - best.x[0]) * pnull(math.exp(best.x[1]))} if args.plotdir is not None else {}
-    return dict({'rho' : best.x[0], 'lr' : 2 * (r0.fun - min(best.fun, r0.fun)), 'n_none' : int(k.sum())}, **curves)
+    return dict({'rho' : best.x[0], 'lr' : 2 * (r0.fun - min(best.fun, r0.fun)), 'n_none' : int(k.sum()), 'w0' : math.exp(r0.x), 'w1' : math.exp(best.x[1])}, **curves)  # w0, w1: the w of each fit (fitted separately)
 
 def call_alleles(template, tseq, reads, depth=0):
     xmax = max(n for n, _ in reads) if len(reads) > 0 else 0
@@ -402,9 +402,12 @@ def call_alleles(template, tseq, reads, depth=0):
             protoplots.fit_plot(args.plotdir, protoplots.sanitize(template), rtag + 'stage3-' + '.'.join('%d%s' % pb for pb in sorted(S)), template,
                                 '%s: ' % template + rtitle + 'stage 3, group %s (%d of %d reads have all of its bases)' % (' '.join('%d%s' % pb for pb in sorted(S)), s3['n_all'], s3['n_reads']),
                                 s3['n'], s3['k'], s3['p0'], s3['p1'],
-                                ['rho  %.3f  (min %.2f)' % (s3['rho'], args.min_rho), 'LR   %.1f  (min %.0f)' % (s3['lr'], args.min_lr), 'reads with all bases: %d' % s3['n_all']],
+                                ['rho  %.3f  (min %.2f)' % (s3['rho'], args.min_rho), 'LR   %.1f  (min %.0f)' % (s3['lr'], args.min_lr), 'reads with all bases: %d' % s3['n_all'], '',
+                                 'w per position (fitted in stage 1):', '  pos  with rho = 0 / rho free'] + ['  %d%s  %.3g / %.3g' % (pb[0], pb[1], s1[pb].get('w0', s1[pb]['w1']), s1[pb]['w1']) for pb in sorted(S)],
                                 ('NEW ALLELE: rho >= %.2f and LR >= %.0f' % (args.min_rho, args.min_lr)) if ok3 else ('no new allele: ' + ('rho %.3f < %.2f' % (s3['rho'], args.min_rho) if s3['rho'] < args.min_rho else 'LR %.1f < %.0f' % (s3['lr'], args.min_lr))),
-                                'fraction of reads with all of the group\'s bases', 'stage 3: group %s (a new allele if called)' % ' '.join('%d%s' % pb for pb in sorted(S)))
+                                'fraction of reads with $\\bf{all}$ of the group\'s bases', 'stage 3: group %s (a new allele if called)' % ' '.join('%d%s' % pb for pb in sorted(S)),
+                                null_label='SHM only (rho = 0), each position at its w fitted with rho = 0' if args.stage3_null_w0 else 'SHM only (rho = 0)',
+                                alt_label='share rho, plus SHM at each position\'s w fitted with rho free (a separate fit)' if args.stage3_null_w0 else 'share rho, plus the same SHM')
         if s3['rho'] < args.min_rho or s3['lr'] < args.min_lr:
             continue
         if args.x0_check and not s3['x0_ok']:
@@ -439,10 +442,12 @@ def call_alleles(template, tseq, reads, depth=0):
         if args.plotdir is not None:
             protoplots.fit_plot(args.plotdir, protoplots.sanitize(template), rtag + 'template-test', template,
                                 '%s: ' % template + rtitle + 'template test (%d reads have none of the new alleles\' bases)' % tt['n_none'], tt['n'], tt['k'], tt['p0'], tt['p1'],
-                                ['rho_template  %.3f  (min %.2f)' % (tt['rho'], args.min_rho), 'LR            %.1f  (min %.0f)' % (tt['lr'], args.min_lr), 'new alleles: %s' % ', '.join('+' + '.'.join('%d%s' % pb for pb in na['snps']) for na in new_alleles)],
-                                'TEMPLATE KEPT: rho_template >= %.2f and LR >= %.0f' % (args.min_rho, args.min_lr) if keep_template else 'TEMPLATE REMOVED: rho_template < %.2f or LR < %.0f' % (args.min_rho, args.min_lr), 'fraction of reads with none of the new alleles\' bases',
+                                ['rho_template  %.3f  (min %.2f)' % (tt['rho'], args.min_rho), 'LR            %.1f  (min %.0f)' % (tt['lr'], args.min_lr), 'new alleles: %s' % ', '.join('+' + '.'.join('%d%s' % pb for pb in na['snps']) for na in new_alleles),
+                                 '', 'The two lines are separate fits,', 'each with its own w:', '  template absent   w = %.3g' % tt['w0'], '  template present  w = %.3g' % tt['w1']],
+                                'TEMPLATE KEPT: rho_template >= %.2f and LR >= %.0f' % (args.min_rho, args.min_lr) if keep_template else 'TEMPLATE REMOVED: rho_template < %.2f or LR < %.0f' % (args.min_rho, args.min_lr), 'fraction of reads with $\\bf{none}$ of the new alleles\' bases',
                                 'template test: is the template present, or are its reads new-allele reads with all SNPs reverted by SHM?',
-                                null_label='template absent: new-allele reads with every SNP reverted by SHM', alt_label='template present at share rho_template')
+                                null_label='template absent (rho_template = 0): new-allele reads with every SNP reverted by SHM, w = %.3g' % tt['w0'],
+                                alt_label='template present, fitted separately: rho_template = %.3f, w = %.3g' % (tt['rho'], tt['w1']))
         if args.debug:
             print('%s  template %s: rho %.3f lr %.1f (%d reads with none of the new bases)  %s' % ('  ' * depth, template, tt['rho'], tt['lr'], tt['n_none'], 'keep' if keep_template else 'remove'))
     if depth + 1 < args.n_rounds and len(new_alleles) > 0:  # move each new allele's reads to it, then look again in each allele's reads
@@ -503,7 +508,9 @@ def plot_stage1(template, tseq, s1, hx, flagged, nk, nreads, rtag, rtitle):  # s
                             ['rho  %.3f  (flag: >= %.2f)' % (fo['rho'], args.min_rho / 2), 'LR   %.1f  (flag: >= %.0f; alone: >= %.0f)' % (fo['lr'], args.min_lr_candidate, args.min_lr),
                              'w (rho = 0) %.2f, w (rho free) %.2f' % (fo['w0'], fo['w1']), 'rho applies from x = %d' % fo['jstart'], 'reads with %s at %d: %d of %d' % (pb[1], pb[0], fo['count'], nreads)],
                             'FLAGGED (rho >= %.2f, LR >= %.0f): goes to\nstage 2 grouping. %s' % (args.min_rho / 2, args.min_lr_candidate, 'Strong enough to be\ncalled alone (rho >= %.2f, LR >= %.0f).' % (args.min_rho, args.min_lr) if ok else 'Needs other positions\nin the same reads to be called.'),
-                            'fraction of reads with %s at %d' % (pb[1], pb[0]), 'stage 1: position %d, base %s' % pb)
+                            'fraction of reads $\\bf{with}$ %s at %d' % (pb[1], pb[0]), 'stage 1: position %d, base %s' % pb,
+                            null_label='SHM only (rho = 0), w = %.3g' % fo['w0'],
+                            alt_label='share rho = %.3f from x = %d, plus SHM, w = %.3g (a separate fit)' % (fo['rho'], fo['jstart'], fo['w1']))
 
 def sample_uids():  # every read, or the random subsample --subsample (the same one in the prototype, the link and I1)
     uids = sorted(rec['reads'])
