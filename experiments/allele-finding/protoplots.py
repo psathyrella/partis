@@ -65,7 +65,7 @@ def h_plot(plotdir, gene, hx_raw, hx, nreads, tag='', ttag=''):  # the gene's sh
     ax.legend(loc='upper left', fontsize=9)
     plt.setp(ax.get_xticklabels(), visible=False)
     _reads_panel(axn, nreads, 'reads')
-    _text(axt, ['h(x): at each x, the mean over every', '(position, base) of the gene of the', 'fraction of reads with that base,', 'leaving out the top 1% (new alleles).', '', 'Used in the fits: its non-decreasing', 'fit weighted by reads (--smooth-h),', 'otherwise as measured.', '', 'Each position\'s SHM-only rate is', '1 - exp(-w h(x)), with its own w.'])
+    _text(axt, ['h(x): the fraction of V positions', 'mutated in reads with x other', 'mutations, divided by 3 (a position', 'can mutate to 3 bases), leaving out', 'the most mutated 1% of (position,', 'base) pairs (new alleles). One curve', 'for the whole gene; with --pooled-h,', 'for the whole repertoire.', '', 'Used in the fits: its non-decreasing', 'fit weighted by reads (--smooth-h),', 'otherwise as measured.', '', 'Each position\'s SHM-only rate is', '1 - exp(-w h(x)), with its own w.'])
     _save(fig, plotdir, sanitize(gene), tag + 'h-x', gene, ttag + 'shared SHM shape h(x), and reads at each mutation count')
 
 def fit_plot(plotdir, subdir, fname, section, title, n, k, p_null, p_alt, lines, verdict, ylabel, caption, null_label='SHM only (rho = 0)', alt_label='new-allele share rho, plus SHM'):
@@ -115,7 +115,7 @@ def collapse_plot(plotdir, group_sizes, used_sizes, label):  # clone collapse: g
     axes[1].set_title('reads used per group (%s): %d of %d' % (label, sum(used_sizes), sum(group_sizes)), fontsize=11)
     _save(fig, plotdir, 'collapse', 'collapse', 'clone collapse', 'clone collapse: group sizes, and reads used per group (%s)' % label)
 
-PLOT_ORDER = ['h-x', 'stage3', 'template-test', 'stage1', 'vs-', 'collapse']  # within a page: h(x), then the decisions, then stage 1
+PLOT_ORDER = ['h-x', 'stage3', 'template-test', 'stage1', 'vs-', 'collapse']  # within a page: h(x), then the decisions, then single-position test
 def _order(path):  # by round (file names start 'roundN-'), then kind of plot
     base = os.path.basename(path)
     m = re.match(r'round(\d+)-(.*)', base)
@@ -141,7 +141,7 @@ def write_index(plotdir, title, intro, summaries=None):
     os.makedirs(os.path.join(plotdir, 'pages'), exist_ok=True)
     head = '<html><head><meta charset="utf-8"><title>%s</title></head><body style="font-family:sans-serif;max-width:1300px">\n'
     with open(os.path.join(plotdir, 'index.html'), 'w') as f:
-        f.write(head % html.escape(title) + '<h1>%s</h1>\n<p>%s</p>\n<p>Thumbnails: the decision plots (stage 3, template test, link tests, the neighbour test fits); click one for the full plot, or the name for every plot of that section.</p>\n<table border="1" cellpadding="4" style="border-collapse:collapse">\n<tr><th>section</th><th>result</th><th>decision plots</th></tr>\n' % (html.escape(title), intro))
+        f.write(head % html.escape(title) + '<h1>%s</h1>\n<p>%s</p>\n<p>Thumbnails: the decision plots (group test, template test, link tests, the neighbour test fits); click one for the full plot, or the name for every plot of that section.</p>\n<table border="1" cellpadding="4" style="border-collapse:collapse">\n<tr><th>section</th><th>result</th><th>decision plots</th></tr>\n' % (html.escape(title), intro))
         for s in secs:
             n = sum(1 for s2, _, _ in items if s2 == s)
             thumbs = ''.join('<a href="%s"><img src="%s" height="140" loading="lazy" title="%s"></a> ' % (path, path.replace('.svg', '-thumb.png'), html.escape(cap))

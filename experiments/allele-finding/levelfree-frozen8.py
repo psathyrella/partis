@@ -2,15 +2,15 @@
 # Prototype allele caller on a recorded allele finding run (afrec.json from replay.sh), for comparison with main's calls. Not partis code.
 #
 # For template A, each read r has n_r V mutations (in A's non-excluded region) and a set of (position, base) mutations.
-# Stage 1, per (position p, base b): x_r = n_r minus 1 if r carries b at p, else n_r (the read's number of *other* mutations).
+# Single-position test, per (position p, base b): x_r = n_r minus 1 if r carries b at p, else n_r (the read's number of *other* mutations).
 #   Null (SHM only): P(r carries b at p) = 1 - exp(-w_pb * h(x_r)), with h(x) shared by all positions of the gene (rank 1).
 #   Alt: rho + (1 - rho) * null, i.e. a share rho of reads carries b at p whatever their mutation level.
 #   h(x) is the summed mutation fraction over all (p, b) at each x, which is close to the null for nearly every position.
-# Stage 2: flagged (p, b) are grouped by co-occurrence in the same reads.
-# Stage 3, per group S: y_r = r carries all of S; x_r = n_r - |S carried|; null = product over S, alt = rho + (1 - rho) * null.
+# Grouping: flagged (p, b) are grouped by co-occurrence in the same reads.
+# Group test, per group S: y_r = r carries all of S; x_r = n_r - |S carried|; null = product over S, alt = rho + (1 - rho) * null.
 # A new allele is called for S if rho_S >= --min-rho and the likelihood ratio passes --min-lr. The template is kept if the
 # reads carrying none of S's bases are more than --min-rho of the template's reads after subtracting B's expected reverted reads.
-# Rounds: reads carrying S are moved to the new allele (S removed from their mutations), and stage 1-3 repeat on each allele's reads.
+# Rounds: reads carrying S are moved to the new allele (S removed from their mutations), and the single-position test, grouping and group test repeat on each allele's reads.
 from __future__ import print_function
 import sys, json, argparse, collections, math, os
 import numpy
@@ -22,7 +22,7 @@ parser.add_argument('--afrec', required=True)
 parser.add_argument('--gl-seqs', required=True, help='json: gene -> seq for the inference starting set')
 parser.add_argument('--min-rho', type=float, default=0.02)
 parser.add_argument('--min-lr', type=float, default=30.)
-parser.add_argument('--min-lr-candidate', type=float, default=10., help='stage 1 threshold for positions that go on to grouping; a group of 2 or more is then tested jointly at --min-lr, a single position needs --min-lr in stage 1 too')
+parser.add_argument('--min-lr-candidate', type=float, default=10., help='single-position test threshold for positions that go on to grouping; a group of 2 or more is then tested jointly at --min-lr, a single position needs --min-lr in the single-position test too')
 parser.add_argument('--min-count', type=int, default=5, help='skip (p, b) carried by fewer reads than this')
 parser.add_argument('--max-snps', type=int, default=8)
 parser.add_argument('--n-rounds', type=int, default=2)
@@ -38,21 +38,22 @@ parser.add_argument('--x0-check', action='store_true', help='reject a group whos
 parser.add_argument('--consensus-extend', action='store_true', help='after a group passes, add every visible position where >= 60%% of the reads carrying the whole group have the same non-template base (the rest of an allele whose other differences weren\'t flagged, e.g. a different gene\'s reads)')
 parser.add_argument('--saturating-null', action='store_true', help='null rate c * (1 - exp(-w h(x) / c)) with a per-(p, b) ceiling c, since a position\'s fraction carrying one base levels off below 1')
 parser.add_argument('--smooth-h', action='store_true', help='replace the shared shape h(x) with its weighted isotonic (non-decreasing) fit, weights = reads at each x: h(x) is noisy where few reads have that many mutations')
-parser.add_argument('--stage3-refit', action='store_true', help='stage 3: refit one multiplier on the group\'s SHM rates separately under the null and the alternative, instead of using the rates fitted in stage 1 with rho free')
+parser.add_argument('--stage3-refit', action='store_true', help='group test: refit one multiplier on the group\'s SHM rates separately under the null and the alternative, instead of using the rates fitted in the single-position test with rho free')
 parser.add_argument('--outfname')
-parser.add_argument('--weight-carriers', action='store_true', help='stage 2 grouping and --consensus-extend count each carrier with its probability of carrying the base(s) from the allele rather than SHM (from the stage 1 / stage 3 fit at the read\'s x), instead of counting every carrier as 1, so that reads with many mutations, which carry hot-spot bases by SHM, don\'t swamp the allele\'s own reads')
+parser.add_argument('--drop-top-bins', action='store_true', help='in every fit, leave out reads at an x where no read could carry all of the tested bases (no read in the fit has x + (number of tested bases) mutations): those bins hold only non-carriers, which biases every fit at the highest x')
+parser.add_argument('--weight-carriers', action='store_true', help='grouping and --consensus-extend count each carrier with its probability of carrying the base(s) from the allele rather than SHM (from the single-position test / group test fit at the read\'s x), instead of counting every carrier as 1, so that reads with many mutations, which carry hot-spot bases by SHM, don\'t swamp the allele\'s own reads')
 parser.add_argument('--groups-all', action='store_true', help='with --keep-clone-reads: use the recording\'s collapse groups of every read (\'groups_all\', in afrec-g.json), including reads with more than 23 mutations, so that --max-n-mutes above 23 has reads to add')
 parser.add_argument('--cross-closest', action='store_true', help='(with --pooled-h) after the first pass, move each read to another template if that template or one of its first-pass new alleles is strictly closer to the read than its own template (same length, within --max-snps)')
-parser.add_argument('--stage3-null-w0', action='store_true', help='stage 3: the SHM-only explanation (rho = 0) uses each position\'s rate fitted with rho = 0 in stage 1 (w0), as the link does, rather than the rate fitted with rho free (w1)')
+parser.add_argument('--stage3-null-w0', action='store_true', help='group test: the SHM-only explanation (rho = 0) uses each position\'s rate fitted with rho = 0 in the single-position test (w0), as the link does, rather than the rate fitted with rho free (w1)')
 parser.add_argument('--pooled-h', action='store_true', help='measure the shared SHM shape h(x) once from every gene\'s reads (each gene\'s h(x) weighted by its reads at each x), instead of from each template\'s own reads; each (position, base) keeps its own w')
-parser.add_argument('--max-w', type=float, help='upper limit on w, each (position, base)\'s SHM rate relative to h(x), in every fit (stage 1, stage 3, template test, and the link and the neighbour test, which use these fits); without it w is searched up to e^6 = 403 in stage 1 and e^10 in the template test')
-parser.add_argument('--plotdir', help='if set, write plots of every step (h(x), stage 1, stage 3, template test, clone collapse) and an index.html here')
+parser.add_argument('--max-w', type=float, help='upper limit on w, each (position, base)\'s SHM rate relative to h(x), in every fit (single-position test, group test, template test, and the link and the neighbour test, which use these fits); without it w is searched up to e^6 = 403 in the single-position test and e^10 in the template test')
+parser.add_argument('--plotdir', help='if set, write plots of every step (h(x), single-position test, group test, template test, clone collapse) and an index.html here')
 args = parser.parse_args()
 
 rec = json.load(open(args.afrec))
 glseqs = json.load(open(args.gl_seqs))
 chosen = set(rec['chosen'])
-PLOT_STASH = {}  # stage 1's per-gene values, kept for plotting (--plotdir)
+PLOT_STASH = {}  # the single-position test's per-gene values, kept for plotting (--plotdir)
 if args.plotdir is not None:
     sys.path.insert(0, '/tmp/dralph/alrm/af')
     import protoplots
@@ -214,6 +215,8 @@ def raw_h(reads, xmax, L=None):  # L: the template's length, so that h(x) is the
         k = C[1:]  # carriers with total n have n - 1 other mutations
         Np = N_all - U[pb[0]] if pb[0] in U else N_all
         n = Np[:-1] - C[:-1] + C[1:]  # reads with x other mutations: non-carriers with total x, plus carriers with total x + 1 (reads not observed at p left out)
+        if args.drop_top_bins:  # no read has x + 1 mutations, so no carrier can be at x: the bin holds only non-carriers
+            n, k = numpy.where(N_all[1:] == 0, 0., n), numpy.where(N_all[1:] == 0, 0., k)
         nk[pb] = (n, k)
     # shared shape: at each x, the mean over every possible (p, b) of the fraction carrying it, leaving out the top 1% at that x (new alleles' positions)
     if L is None:  # without the template's length, count only positions with a mutation (which inflates h(x) where few positions have one)
@@ -297,7 +300,7 @@ def components(nodes, links):
         comps[find(n)].append(n)
     return list(comps.values())
 
-def allele_prob(fo, x, hx):  # probability that a read with base b at p and x other mutations got b from the allele rather than SHM, from (p, b)'s stage 1 fit
+def allele_prob(fo, x, hx):  # probability that a read with base b at p and x other mutations got b from the allele rather than SHM, from (p, b)'s single-position test fit
     x = numpy.minimum(x, len(hx) - 1)
     rho = fo['rho'] * (x >= fo.get('jstart', 0))
     s = 1 - numpy.exp(-fo['w1'] * hx[x])
@@ -330,8 +333,11 @@ def stage3(S, reads, xmax, s1, hx):  # joint fit for group S
     Spos = set(p for p, _ in S)
     reads = [(n, m) for n, m in reads if not (unobs(m) & Spos)]  # reads not observed at one of S's positions are left out
     xs, ys = [], []
+    totals = set(n for n, _ in reads)
     for n, m in reads:
         nS = len(Sset & m)
+        if args.drop_top_bins and n - nS + len(Sset) not in totals:  # no read could carry all of S at this x
+            continue
         xs.append(min(n - nS, xmax))
         ys.append(1. if nS == len(Sset) else 0.)
     xs, ys = numpy.array(xs), numpy.array(ys)
@@ -373,6 +379,9 @@ def template_test(allS, reads, xmax, hx):  # is the template present? reads carr
     N = len(allS)
     allpos = set(p for p, _ in allS)
     reads = [(n, m) for n, m in reads if not (unobs(m) & allpos)]
+    if args.drop_top_bins:  # leave out reads at an x where no read could have all of the new alleles' bases
+        totals = set(n for n, _ in reads)
+        reads = [(n, m) for n, m in reads if n - len(allS & m) + N in totals]
     xs = numpy.array([min(n - len(allS & m), xmax) for n, m in reads])
     ys = numpy.array([1. if len(allS & m) == 0 else 0. for n, m in reads])
     n, k = bin_counts(xs, ys, xmax)
@@ -415,12 +424,12 @@ def call_alleles(template, tseq, reads, depth=0):
         if args.plotdir is not None:
             ok3 = s3['rho'] >= args.min_rho and s3['lr'] >= args.min_lr
             protoplots.fit_plot(args.plotdir, protoplots.sanitize(template), rtag + 'stage3-' + '.'.join('%d%s' % pb for pb in sorted(S)), template,
-                                '%s: ' % template + rtitle + 'stage 3, group %s (%d of %d reads have all of its bases)' % (' '.join('%d%s' % pb for pb in sorted(S)), s3['n_all'], s3['n_reads']),
+                                '%s: ' % template + rtitle + 'group test, group %s (%d of %d reads have all of its bases)' % (' '.join('%d%s' % pb for pb in sorted(S)), s3['n_all'], s3['n_reads']),
                                 s3['n'], s3['k'], s3['p0'], s3['p1'],
                                 ['rho  %.3f  (min %.2f)' % (s3['rho'], args.min_rho), 'LR   %.1f  (min %.0f)' % (s3['lr'], args.min_lr), 'reads with all bases: %d' % s3['n_all'], '',
-                                 'w per position (fitted in stage 1):', '  pos  with rho = 0 / rho free'] + ['  %d%s  %.3g / %.3g' % (pb[0], pb[1], s1[pb].get('w0', s1[pb]['w1']), s1[pb]['w1']) for pb in sorted(S)],
+                                 'w per position (fitted in the single-position test):', '  pos  with rho = 0 / rho free'] + ['  %d%s  %.3g / %.3g' % (pb[0], pb[1], s1[pb].get('w0', s1[pb]['w1']), s1[pb]['w1']) for pb in sorted(S)],
                                 ('NEW ALLELE: rho >= %.2f and LR >= %.0f' % (args.min_rho, args.min_lr)) if ok3 else ('no new allele: ' + ('rho %.3f < %.2f' % (s3['rho'], args.min_rho) if s3['rho'] < args.min_rho else 'LR %.1f < %.0f' % (s3['lr'], args.min_lr))),
-                                'fraction of reads with $\\bf{all}$ of the group\'s bases', 'stage 3: group %s (a new allele if called)' % ' '.join('%d%s' % pb for pb in sorted(S)),
+                                'fraction of reads with $\\bf{all}$ of the group\'s bases', 'group test: group %s (a new allele if called)' % ' '.join('%d%s' % pb for pb in sorted(S)),
                                 null_label='SHM only (rho = 0), each position at its w fitted with rho = 0' if args.stage3_null_w0 else 'SHM only (rho = 0)',
                                 alt_label='share rho, plus SHM at each position\'s w fitted with rho free (a separate fit)' if args.stage3_null_w0 else 'share rho, plus the same SHM')
         if s3['rho'] < args.min_rho or s3['lr'] < args.min_lr:
@@ -434,7 +443,7 @@ def call_alleles(template, tseq, reads, depth=0):
             carrier_reads = [(n, m) for n, m in reads if Sset <= m]
             carriers = [m for n, m in carrier_reads]
             if len(carriers) >= 10:
-                if args.weight_carriers:  # each carrier counts with its probability of being the new allele's, from the group's stage 3 rho and its positions' SHM rates
+                if args.weight_carriers:  # each carrier counts with its probability of being the new allele's, from the group's rho in the group test and its positions' SHM rates
                     xs = numpy.minimum(numpy.array([n - len(S) for n, _ in carrier_reads]), len(hx) - 1)
                     shm = numpy.ones(len(xs))
                     for pb in S:
@@ -520,7 +529,7 @@ def call_alleles(template, tseq, reads, depth=0):
     new_alleles = kept
     return new_alleles, keep_template
 
-def plot_stage1(template, tseq, s1, hx, flagged, nk, nreads, rtag, rtitle):  # stage 1 plot for each flagged (position, base), at most 20 per template (largest LR)
+def plot_stage1(template, tseq, s1, hx, flagged, nk, nreads, rtag, rtitle):  # single-position test plot for each flagged (position, base), at most 20 per template (largest LR)
     for pb in sorted(flagged, key=lambda q: -s1[q]['lr'])[:20]:
         fo = s1[pb]; n, k = nk[pb]
         step = (numpy.arange(len(hx)) >= fo['jstart']).astype(float)
@@ -528,11 +537,11 @@ def plot_stage1(template, tseq, s1, hx, flagged, nk, nreads, rtag, rtitle):  # s
         p1 = fo['rho'] * step + (1 - fo['rho'] * step) * (1 - numpy.exp(-fo['w1'] * hx))
         ok = fo['rho'] >= args.min_rho and fo['lr'] >= args.min_lr
         protoplots.fit_plot(args.plotdir, protoplots.sanitize(template), rtag + 'stage1-%d%s' % pb, template,
-                            '%s: ' % template + rtitle + 'stage 1, position %d, base %s (template base %s)' % (pb[0], pb[1], tseq[pb[0]]), n, k, p0, p1,
+                            '%s: ' % template + rtitle + 'single-position test, position %d, base %s (template base %s)' % (pb[0], pb[1], tseq[pb[0]]), n, k, p0, p1,
                             ['rho  %.3f  (flag: >= %.2f)' % (fo['rho'], args.min_rho / 2), 'LR   %.1f  (flag: >= %.0f; alone: >= %.0f)' % (fo['lr'], args.min_lr_candidate, args.min_lr),
                              'w (rho = 0) %.2f, w (rho free) %.2f' % (fo['w0'], fo['w1']), 'rho applies from x = %d' % fo['jstart'], 'reads with %s at %d: %d of %d' % (pb[1], pb[0], fo['count'], nreads)],
                             'FLAGGED (rho >= %.2f, LR >= %.0f): goes to\nstage 2 grouping. %s' % (args.min_rho / 2, args.min_lr_candidate, 'Strong enough to be\ncalled alone (rho >= %.2f, LR >= %.0f).' % (args.min_rho, args.min_lr) if ok else 'Needs other positions\nin the same reads to be called.'),
-                            'fraction of reads $\\bf{with}$ %s at %d' % (pb[1], pb[0]), 'stage 1: position %d, base %s' % pb,
+                            'fraction of reads $\\bf{with}$ %s at %d' % (pb[1], pb[0]), 'single-position test: position %d, base %s' % pb,
                             null_label='SHM only (rho = 0), w = %.3g' % fo['w0'],
                             alt_label='share rho = %.3f from x = %d, plus SHM, w = %.3g (a separate fit)' % (fo['rho'], fo['jstart'], fo['w1']))
 
@@ -543,7 +552,7 @@ def sample_uids():  # every read, or the random subsample --subsample (the same 
         uids = sorted(numpy.random.choice(uids, size=args.subsample, replace=False))
     return uids
 
-all_groups = []  # every group that reached stage 3, for threshold scans
+all_groups = []  # every group that reached the group test, for threshold scans
 uids = sample_uids()
 reads_by_gene = load_reads(uids)
 def reads_by_allele(gene_alleles):  # each read relative to whichever allele it's closest to (its template, or one of the template's new alleles), so that alleles' SNPs aren't counted as SHM
@@ -616,7 +625,7 @@ if args.pooled_h:  # first pass with each template's own h(x), only to find the 
 result = {'genes' : {}, 'groups' : all_groups, 'n_reads' : len(uids)}
 if len(POOLED_H) > 0:  # the pooled h(x) the fits used, so the link and the neighbour test can use the same one (--proto-pooled-h there)
     result['pooled_h'] = {k : [float(x) for x in v] for k, v in POOLED_H.items()}
-if args.rho_floor_quantile is not None:  # first pass: stage 1 on every gene, for the sample's background distribution of rho
+if args.rho_floor_quantile is not None:  # first pass: single-position test on every gene, for the sample's background distribution of rho
     all_rho = []
     for gene in sorted(reads_by_gene):
         if len(reads_by_gene[gene]) < 50:
@@ -638,7 +647,7 @@ if args.plotdir is not None:
         gs = [len(g) for g in rec['groups']]
         used = [len(g) if args.keep_clone_reads else sum(1 for u in g if u in chosen) for g in rec['groups']]
         protoplots.collapse_plot(args.plotdir, gs, used, 'every read kept, shared positions not observed' if args.keep_clone_reads else 'main\'s keep rule')
-    protoplots.write_index(args.plotdir, 'allele-finding prototype', 'Per template: h(x); stage 1 for the flagged (position, base), at most 20, largest LR first; stage 3 for each group of positions; and the template test when a new allele was called. Templates with a new allele, or removed, come first. The link and the neighbour test write theirs to <a href="link/index.html">link/</a> and <a href="i1/index.html">i1/</a> when given --plotdir there. Run: %s' % ' '.join(sys.argv[1:]),
+    protoplots.write_index(args.plotdir, 'allele-finding prototype', 'Per template: h(x); single-position test for the flagged (position, base), at most 20, largest LR first; group test for each group of positions; and the template test when a new allele was called. Templates with a new allele, or removed, come first. The link and the neighbour test write theirs to <a href="link/index.html">link/</a> and <a href="i1/index.html">i1/</a> when given --plotdir there. Run: %s' % ' '.join(sys.argv[1:]),
                           summaries={g : (len(gfo['new']) + (not gfo['keep_template']), '%d reads; new alleles: %s; template %s' % (gfo['n_reads'], ', '.join('+' + '.'.join('%d%s' % tuple(pb) for pb in na['snps']) for na in gfo['new']) or 'none', 'kept' if gfo['keep_template'] else 'REMOVED')) for g, gfo in result['genes'].items()})
 if args.outfname is not None:
     json.dump(result, open(args.outfname, 'w'), default=lambda o: o.item() if hasattr(o, 'item') else str(o))

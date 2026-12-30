@@ -2,7 +2,7 @@
 # the neighbour test (called I1 before 2026-12-30), second version: test every allele that removal kept for presence, after the prototype and the link.
 # For each kept allele X with reads, and each other allele N in the final set (kept, new, or re-added by the link) of the same length within --max-snps
 # visible differences: pool the reads assigned to X and to N's template, express every read relative to N's sequence, and test X's bases at the
-# positions where X and N differ as a new allele of N (stage 3, null rates fitted with rho = 0, as in link.py). X stays if some test passes, or if it
+# positions where X and N differ as a new allele of N (group test, null rates fitted with rho = 0, as in link.py). X stays if some test passes, or if it
 # has no testable neighbour. Writes the input json plus 'i1_remove': i1v2.py --afrec <> --gl-seqs <> --proto-json <> --removal-dir <> --outfname-i1 <> [levelfree options]
 import sys, json, collections
 argv = sys.argv[1:]
@@ -75,10 +75,14 @@ for X in sorted(g for g in final if g in kept and len(reads_by_gene[g]) >= min_r
             if pb not in s1:
                 s1[pb] = {'w1' : 1e-4, 'w0' : 1e-4, 'c1' : 1.}
         Sset = set(S); xs, ys = [], []
+        totals = set(n for n, _ in pooled)
         for n, m in pooled:
             if unobs(m) & set(D):  # not observed at one of the positions where X and N differ
                 continue
-            nS = len(Sset & m); xs.append(min(n - nS, xmax)); ys.append(1. if nS == len(Sset) else 0.)
+            nS = len(Sset & m)
+            if args.drop_top_bins and n - nS + len(Sset) not in totals:  # no read could carry all of X's bases at this x
+                continue
+            xs.append(min(n - nS, xmax)); ys.append(1. if nS == len(Sset) else 0.)
         nb, kb = bin_counts(numpy.array(xs, dtype=int), numpy.array(ys, dtype=float), xmax)
         p0, p1 = numpy.ones(xmax + 1), numpy.ones(xmax + 1)
         for pb in S:

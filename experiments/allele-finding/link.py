@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # Removal -> finding link, offline: after the prototype (frozen7 output), test each allele that removal removed directly, as a candidate new allele of
-# each kept template of the same length within --max-snps visible differences: stage 3 on the template's reads with S = the removed allele's bases at
+# each kept template of the same length within --max-snps visible differences: group test on the template's reads with S = the removed allele's bases at
 # those positions. Re-add it if rho >= --min-rho and LR >= --min-lr. Writes the prototype's output plus the re-added alleles.
 # link.py --afrec <> --gl-seqs <> --proto-json <f7c.json> --default-dir <germline dir> --outfname-link <> [levelfree options]
 import sys, json, collections
@@ -34,10 +34,13 @@ def stage3_w0(S, reads, xmax, s1, hx):  # as stage3, but the null uses each posi
     Sset = set(S)
     Spos = set(p for p, _ in S)
     xs, ys = [], []
+    totals = set(n for n, _ in reads)
     for n, m in reads:
         if unobs(m) & Spos:  # not observed at one of S's positions
             continue
         nS = len(Sset & m)
+        if args.drop_top_bins and n - nS + len(Sset) not in totals:  # no read could carry all of S at this x
+            continue
         xs.append(min(n - nS, xmax)); ys.append(1. if nS == len(Sset) else 0.)
     n, k = bin_counts(numpy.array(xs, dtype=int), numpy.array(ys, dtype=float), xmax)
     p0, p1 = numpy.ones(xmax + 1), numpy.ones(xmax + 1)
