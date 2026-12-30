@@ -89,24 +89,25 @@ for X in sorted(g for g in final if g in kept and len(reads_by_gene[g]) >= min_r
             p0 *= 1 - numpy.exp(-s1[pb].get('w0', s1[pb]['w1']) * hx)
             p1 *= 1 - numpy.exp(-s1[pb]['w1'] * hx)
         l0 = nll(p0, nb, kb)
-        r = minimize_scalar(lambda rho: nll(rho + (1 - rho) * p1, nb, kb), bounds=(0., 1.), method='bounded')
+        q = keep_prob(hx, len(S))
+        r = minimize_scalar(lambda rho: nll(rho * q + (1 - rho) * p1, nb, kb), bounds=(0., 1.), method='bounded')
         rho, lr = r.x, 2 * (l0 - min(r.fun, l0))
         # 95% upper bound on rho (profile likelihood, 2 * delta nll = 3.84): X's reads are explained by N's if it's below --min-rho
         lbest = min(r.fun, l0)
         rgrid = numpy.linspace(rho, 1., 400)
-        above = [rr for rr in rgrid if 2 * (nll(rr + (1 - rr) * p1, nb, kb) - lbest) > 3.84]
+        above = [rr for rr in rgrid if 2 * (nll(rr * q + (1 - rr) * p1, nb, kb) - lbest) > 3.84]
         rho_up = above[0] if len(above) > 0 else 1.
         if args.plotdir is not None and (rho_up < 0.3 or rho_up < args.min_rho):  # tests near or below the bound
             protoplots.fit_plot(args.plotdir, 'i1/' + protoplots.sanitize(X), 'vs-' + N, 'neighbour test: ' + X,
                                 'neighbour test: kept %s against %s (%d pooled reads of %s and %s\'s template; %d have all of %s\'s %d bases)' % (X, N, len(pooled), X, N, int(kb.sum()), X, len(S)),
-                                nb, kb, p0, rho + (1 - rho) * p1,
+                                nb, kb, p0, rho * q + (1 - rho) * p1,
                                 ['bases of %s: %s' % (X, ' '.join('%d%s' % pb for pb in S)), 'rho  %.3f' % rho, '95%% upper bound on rho  %.3f' % rho_up, 'b = %.2f' % args.min_rho],
                                 ('%s EXPLAINED by %s: upper bound %.3f < b' % (X, N, rho_up)) if rho_up < args.min_rho else ('not explained by %s: upper bound %.3f >= b' % (N, rho_up)),
                                 'fraction of pooled reads with $\\bf{all}$ of %s\'s bases' % X, 'neighbour test: kept %s tested against %s' % (X, N),
                                 null_label='%s\'s reads with SHM only (no %s), each position at its w fitted with rho = 0' % (N, X), alt_label='share rho from %s, plus SHM at each position\'s w fitted with rho free (a separate fit)' % X)
             rg = numpy.linspace(0., 1., 401)
             protoplots.profile_plot(args.plotdir, 'i1/' + protoplots.sanitize(X), 'vs-' + N + '-profile', 'neighbour test: ' + X, 'neighbour test: kept %s against %s: profile likelihood of rho' % (X, N),
-                                    rg, [nll(rr + (1 - rr) * p1, nb, kb) - lbest for rr in rg], rho, rho_up, args.min_rho, 'neighbour test: %s against %s, profile likelihood of rho' % (X, N))
+                                    rg, [nll(rr * q + (1 - rr) * p1, nb, kb) - lbest for rr in rg], rho, rho_up, args.min_rho, 'neighbour test: %s against %s, profile likelihood of rho' % (X, N))
         tests.append({'N' : N, 'n_snps' : len(D), 'rho' : rho, 'rho_up' : float(rho_up), 'lr' : lr, 'n_all' : int(kb.sum()), 'n_pooled' : len(pooled),
                       'explained' : bool(rho_up < args.min_rho)})
     present = not any(t['explained'] for t in tests)  # removed only if some neighbour confidently explains its reads; too few reads to tell means it stays

@@ -2,7 +2,7 @@
 # post_opt.sh <dir> <tag> [prototype options]: as post2.sh, with extra options for the prototype (and for the link and I1, which read the same parser),
 # writing f8-sm-<tag>.json, f8smlink-<tag>.json, f8i1-<tag>.json, f8i1-<tag>-t0.1.json, score-<tag>.json
 # $SMOOTH (default --smooth-h) and $CE (default --consensus-extend): set to '' to turn either off.
-# --link-closest goes only to the link, --proto-pooled-h only to the link and I1.
+# --link-closest goes only to the link, --proto-pooled-h only to the link and the neighbour test. $NT_ALL set: the neighbour test on every read (no 23-mutation cap).
 source ~/work/partis/.venv/bin/activate
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 cd /tmp/dralph/alrm/af
@@ -17,8 +17,9 @@ else R=$(python3 -c "import json;print(json.load(open('$P/score.json'))['run'])"
 [ -f $O/glseqs.json ] || python glseqs.py $D $O/glseqs.json
 o="$SMOOTH --afrec $O/afrec.json --gl-seqs $O/glseqs.json --only-chosen --max-n-mutes 23 $X"
 ol=$o  # the link: everything
-oi=$(echo "$o" | sed 's/--link-closest//')  # I1
+oi=$(echo "$o" | sed 's/--link-closest//')  # the neighbour test
 o=$(echo "$oi" | sed 's/--proto-pooled-h//')  # the prototype
+[ -n "$NT_ALL" ] && oi="$oi --afrec $O/afrec-g.json --groups-all --max-n-mutes 1000"  # \$NT_ALL: the neighbour test without the 23-mutation cap (only the neighbour test)
 python levelfree-frozen8.py $o $CE --outfname $O/f8-sm-$T.json > /dev/null 2>&1
 python link.py $ol --proto-json $O/f8-sm-$T.json --default-dir $D --removal-dir $O/allele-removal --outfname-link $O/f8smlink-$T.json > $O/f8smlink-$T.log 2>&1
 python i1v2.py $oi --proto-json $O/f8smlink-$T.json --removal-dir $O/allele-removal --outfname-i1 $O/f8i1-$T.json > $O/f8i1-$T.log 2>&1
