@@ -1,4 +1,4 @@
-# plots for the allele-finding prototype (levelfree-frozen8.py), the link (link.py) and the neighbour test (i1v2.py), written when --plotdir is set
+# plots for the allele-finding new-allele search (levelfree-frozen8.py), the link (link.py) and the neighbour test (i1v2.py), written when --plotdir is set
 import os, re, html
 import numpy
 import matplotlib

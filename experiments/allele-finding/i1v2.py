@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-# the neighbour test (called I1 before 2026-12-30), second version: test every allele that removal kept for presence, after the prototype and the link.
+# the neighbour test (called I1 before 2026-12-30), second version: test every allele that removal kept for presence, after the new-allele search and the link.
 # For each kept allele X with reads, and each other allele N in the final set (kept, new, or re-added by the link) of the same length within --max-snps
 # visible differences: pool the reads assigned to X and to N's template, express every read relative to N's sequence, and test X's bases at the
 # positions where X and N differ as a new allele of N (group test, null rates fitted with rho = 0, as in link.py). X stays if some test passes, or if it
@@ -9,7 +9,7 @@ argv = sys.argv[1:]
 def pop(name):
     i = argv.index(name); v = argv[i + 1]; del argv[i : i + 2]; return v
 outfname, protofname, rmdir = pop('--outfname-i1'), pop('--proto-json'), pop('--removal-dir')
-proto_pooled_h = '--proto-pooled-h' in argv  # with --pooled-h: use the prototype's pooled h(x), from --proto-json
+proto_pooled_h = '--proto-pooled-h' in argv  # with --pooled-h: use the new-allele search's pooled h(x), from --proto-json
 if proto_pooled_h:
     argv.remove('--proto-pooled-h')
 min_reads = int(pop('--i1-min-reads')) if '--i1-min-reads' in argv else 10  # a kept allele needs this many reads (after clone collapse, <= --max-n-mutes) to be tested
@@ -28,9 +28,9 @@ for g, gfo in proto['genes'].items():
     for na in gfo['new']:
         final[na.get('relinked', g + '+' + '.'.join('%d%s' % tuple(pb) for pb in na['snps']))] = (na['seq'], g)
 reads_by_gene = collections.defaultdict(list)  # gene -> [(read's base at each observed mutated position, positions where it isn't observed, its mutations there)]
-all_reads = load_reads(sample_uids())  # the prototype's reads (its --subsample, if set)
+all_reads = load_reads(sample_uids())  # the new-allele search's reads (its --subsample, if set)
 if args.pooled_h:
-    if proto_pooled_h and 'pooled_h' in proto:  # the prototype's own pooled h(x) (two passes, reads against their closest allele), passed on by the link
+    if proto_pooled_h and 'pooled_h' in proto:  # the new-allele search's own pooled h(x) (two passes, reads against their closest allele), passed on by the link
         POOLED_H.update({k : numpy.array(v) for k, v in proto['pooled_h'].items()})
     else:  # one pass, on the reads as assigned
         set_pooled_h(all_reads)

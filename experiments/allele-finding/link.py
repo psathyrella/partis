@@ -1,17 +1,17 @@
 #!/usr/bin/env python
-# Removal -> finding link, offline: after the prototype (frozen7 output), test each allele that removal removed directly, as a candidate new allele of
+# Removal -> finding link, offline: after the new-allele search (frozen7 output), test each allele that removal removed directly, as a candidate new allele of
 # each kept template of the same length within --max-snps visible differences: group test on the template's reads with S = the removed allele's bases at
-# those positions. Re-add it if rho >= --min-rho and LR >= --min-lr. Writes the prototype's output plus the re-added alleles.
+# those positions. Re-add it if rho >= --min-rho and LR >= --min-lr. Writes the new-allele search's output plus the re-added alleles.
 # link.py --afrec <> --gl-seqs <> --proto-json <f7c.json> --default-dir <germline dir> --outfname-link <> [levelfree options]
 import sys, json, collections
 argv = sys.argv[1:]
 def pop(name):
     i = argv.index(name); v = argv[i + 1]; del argv[i : i + 2]; return v
 outfname, protofname, defdir, rmdir = pop('--outfname-link'), pop('--proto-json'), pop('--default-dir'), pop('--removal-dir')
-link_closest = '--link-closest' in argv  # leave out each read that is closer to one of the prototype's new alleles than to its template (else: only reads with all of a new allele's SNPs)
+link_closest = '--link-closest' in argv  # leave out each read that is closer to one of the new-allele search's new alleles than to its template (else: only reads with all of a new allele's SNPs)
 if link_closest:
     argv.remove('--link-closest')
-proto_pooled_h = '--proto-pooled-h' in argv  # with --pooled-h: use the prototype's pooled h(x), from --proto-json
+proto_pooled_h = '--proto-pooled-h' in argv  # with --pooled-h: use the new-allele search's pooled h(x), from --proto-json
 if proto_pooled_h:
     argv.remove('--proto-pooled-h')
 sys.argv = [sys.argv[0]] + argv
@@ -24,9 +24,9 @@ kept_seqs = set(glutils.read_glfo(rmdir, 'igh')['seqs']['v'].values())  # the po
 removed = {g: s for g, s in default.items() if s not in kept_seqs}
 proto = json.load(open(protofname))
 called = set(kept_seqs) | set(na['seq'] for gfo in proto['genes'].values() for na in gfo['new'])
-reads_by_gene = load_reads(sample_uids())  # the prototype's reads (its --subsample, if set)
+reads_by_gene = load_reads(sample_uids())  # the new-allele search's reads (its --subsample, if set)
 if args.pooled_h:
-    if proto_pooled_h and 'pooled_h' in proto:  # the prototype's own pooled h(x) (two passes, reads against their closest allele)
+    if proto_pooled_h and 'pooled_h' in proto:  # the new-allele search's own pooled h(x) (two passes, reads against their closest allele)
         POOLED_H.update({k : numpy.array(v) for k, v in proto['pooled_h'].items()})
     else:  # one pass, on the reads as assigned
         set_pooled_h(reads_by_gene)
@@ -55,7 +55,7 @@ tests = []
 best = {}  # removed allele -> accepted test
 MIN_CARRY = 10  # reads with all of S
 kept_names = glutils.read_glfo(rmdir, 'igh')['seqs']['v']
-final_seqs = {g : s for g, s in kept_names.items() if proto['genes'].get(g, {}).get('keep_template', True)}  # the set after the prototype: kept templates and new alleles
+final_seqs = {g : s for g, s in kept_names.items() if proto['genes'].get(g, {}).get('keep_template', True)}  # the set after the new-allele search: kept templates and new alleles
 final_seqs.update({g + '+' + '.'.join('%d%s' % tuple(pb) for pb in na['snps']) : na['seq'] for g, gfo in proto['genes'].items() for na in gfo['new']})
 def closer_elsewhere(n, m, tseq, nbrs):  # True if some neighbour allele is strictly closer to the read than its template is
     md, u = dict(m), unobs(m)
@@ -74,7 +74,7 @@ for T in sorted(reads_by_gene):
     ex = rec['counts'].get(T, {}).get('n_bases_to_exclude', {'5p' : 0, '3p' : 0})
     lo, hi = ex['5p'] or 0, len(tseq) - (ex['3p'] or 0)
     if args.link_closest:
-        # reads closer to another allele of the set after the prototype (a new allele of T or of another template, or another kept template; same
+        # reads closer to another allele of the set after the new-allele search (a new allele of T or of another template, or another kept template; same
         # length, within --max-snps) than to T are left out (ties stay with T). Otherwise the reads of a nearby allele, e.g. a new allele's reads in
         # which SHM changed one of its SNPs back, become carriers of a removed allele that has the rest of its SNPs
         nbrs = []

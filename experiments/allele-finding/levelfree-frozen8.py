@@ -552,7 +552,7 @@ def plot_stage1(template, tseq, s1, hx, flagged, nk, nreads, rtag, rtitle):  # s
                             null_label='SHM only (rho = 0), w = %.3g' % fo['w0'],
                             alt_label='share rho = %.3f from x = %d, plus SHM, w = %.3g (a separate fit)' % (fo['rho'], fo['jstart'], fo['w1']))
 
-def sample_uids():  # every read, or the random subsample --subsample (the same one in the prototype, the link and the neighbour test)
+def sample_uids():  # every read, or the random subsample --subsample (the same one in the new-allele search, the link and the neighbour test)
     uids = sorted(rec['reads'])
     if args.subsample is not None and args.subsample < len(uids):
         numpy.random.seed(args.seed)
@@ -654,7 +654,7 @@ if args.plotdir is not None:
         gs = [len(g) for g in rec['groups']]
         used = [len(g) if args.keep_clone_reads else sum(1 for u in g if u in chosen) for g in rec['groups']]
         protoplots.collapse_plot(args.plotdir, gs, used, 'every read kept, shared positions not observed' if args.keep_clone_reads else 'main\'s keep rule')
-    protoplots.write_index(args.plotdir, 'allele-finding prototype', 'Per template: h(x); single-position test for the flagged (position, base), at most 20, largest LR first; group test for each group of positions; and the template test when a new allele was called. Templates with a new allele, or removed, come first. The link and the neighbour test write theirs to <a href="link/index.html">link/</a> and <a href="i1/index.html">i1/</a> when given --plotdir there. Run: %s' % ' '.join(sys.argv[1:]),
+    protoplots.write_index(args.plotdir, 'new-allele search', 'Per template: h(x); single-position test for the flagged (position, base), at most 20, largest LR first; group test for each group of positions; and the template test when a new allele was called. Templates with a new allele, or removed, come first. The link and the neighbour test write theirs to <a href="link/index.html">link/</a> and <a href="i1/index.html">i1/</a> when given --plotdir there. Run: %s' % ' '.join(sys.argv[1:]),
                           summaries={g : (len(gfo['new']) + (not gfo['keep_template']), '%d reads; new alleles: %s; template %s' % (gfo['n_reads'], ', '.join('+' + '.'.join('%d%s' % tuple(pb) for pb in na['snps']) for na in gfo['new']) or 'none', 'kept' if gfo['keep_template'] else 'REMOVED')) for g, gfo in result['genes'].items()})
 if args.outfname is not None:
     json.dump(result, open(args.outfname, 'w'), default=lambda o: o.item() if hasattr(o, 'item') else str(o))
