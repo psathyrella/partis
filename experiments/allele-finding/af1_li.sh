@@ -12,7 +12,7 @@ one() { O=$1; N=$2; R=$(python3 -c "import json;print(json.load(open('$O/score.j
   [ -f $O/score-li-$TAG$sfx.json ] && { echo $O $N done; return; }
   if [ -d $O/allele-removal/igh ]; then RM=$O/allele-removal; DEF=/tmp/dralph/wt-af/data/germlines/human
   else RM=$(grep -o -- '--initial-germline-dir [^ ]*' $O/cmd.txt | cut -d' ' -f2); DEF=$RM; fi
-  o="--afrec $O/${AFREC:-afrec.json} --gl-seqs $O/glseqs.json --only-chosen --max-n-mutes 23 --smooth-h $OPTS $sub"
+  o="--afrec $O/${AFREC:-afrec.json} --gl-seqs $O/glseqs.json --only-chosen --max-n-mutes 23 ${SMOOTH---smooth-h} $OPTS $sub"  # $SMOOTH='' turns --smooth-h off
   python link.py $o --proto-json $O/f8-sm-$IN$sfx.json --default-dir $DEF --removal-dir $RM --outfname-link $O/f8smlink-$TAG$sfx.json > $O/f8smlink-$TAG$sfx.log 2>&1 || { echo $O $N link failed; return; }
   o=$(echo "$o" | sed 's/--link-closest//')  # a link option
   python i1v2.py $o $I1_OPTS --proto-json $O/f8smlink-$TAG$sfx.json --removal-dir $RM --outfname-i1 $O/f8i1-$TAG$sfx.json > $O/f8i1-$TAG$sfx.log 2>&1 || { echo $O $N i1 failed; return; }

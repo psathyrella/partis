@@ -1,10 +1,13 @@
 #!/bin/bash
 # post_opt.sh <dir> <tag> [prototype options]: as post2.sh, with extra options for the prototype (and for the link and I1, which read the same parser),
 # writing f8-sm-<tag>.json, f8smlink-<tag>.json, f8i1-<tag>.json, f8i1-<tag>-t0.1.json, score-<tag>.json
+# $SMOOTH (default --smooth-h) and $CE (default --consensus-extend): set to '' to turn either off.
+# --link-closest goes only to the link, --proto-pooled-h only to the link and I1.
 source ~/work/partis/.venv/bin/activate
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 cd /tmp/dralph/alrm/af
 O=$1; T=$2; shift 2; X="$@"; B=/fh/fast/matsen_e/dralph/partis-germline-inference; D=/tmp/dralph/wt-af/data/germlines/human
+SMOOTH=${SMOOTH---smooth-h}; CE=${CE---consensus-extend}
 [ -f $O/score-$T.json ] && exit 0
 P=${O%/oracle}; P=${P%/nocollapse}
 if [[ $P == $B/rep-clonal* ]]; then R=$B/runs/clonal/${P#$B/rep-clonal*/*/}
@@ -12,11 +15,13 @@ elif [[ $P == $B/rep-e2e* ]]; then R=$B/runs/e2e/${P#$B/rep-e2e*/}
 elif [[ $P == $B/rep-base10* ]]; then R=$B/runs/base10/${P#$B/rep-base10*/*/}
 else R=$(python3 -c "import json;print(json.load(open('$P/score.json'))['run'])"); fi
 [ -f $O/glseqs.json ] || python glseqs.py $D $O/glseqs.json
-o="--smooth-h --afrec $O/afrec.json --gl-seqs $O/glseqs.json --only-chosen --max-n-mutes 23 $X"
-ol=$o; o=$(echo "$o" | sed 's/--link-closest//')  # --link-closest is the link's own option
-python levelfree-frozen8.py $o --consensus-extend --outfname $O/f8-sm-$T.json > /dev/null 2>&1
+o="$SMOOTH --afrec $O/afrec.json --gl-seqs $O/glseqs.json --only-chosen --max-n-mutes 23 $X"
+ol=$o  # the link: everything
+oi=$(echo "$o" | sed 's/--link-closest//')  # I1
+o=$(echo "$oi" | sed 's/--proto-pooled-h//')  # the prototype
+python levelfree-frozen8.py $o $CE --outfname $O/f8-sm-$T.json > /dev/null 2>&1
 python link.py $ol --proto-json $O/f8-sm-$T.json --default-dir $D --removal-dir $O/allele-removal --outfname-link $O/f8smlink-$T.json > $O/f8smlink-$T.log 2>&1
-python i1v2.py $o --proto-json $O/f8smlink-$T.json --removal-dir $O/allele-removal --outfname-i1 $O/f8i1-$T.json > $O/f8i1-$T.log 2>&1
+python i1v2.py $oi --proto-json $O/f8smlink-$T.json --removal-dir $O/allele-removal --outfname-i1 $O/f8i1-$T.json > $O/f8i1-$T.log 2>&1
 python3 -c "
 import json; d=json.load(open('$O/f8i1-$T.json'))
 d['i1_remove']=[X for X,r in d['i1_results'].items() if any(t['rho_up']<0.1 for t in r['tests'])]

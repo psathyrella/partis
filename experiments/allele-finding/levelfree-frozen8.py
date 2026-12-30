@@ -583,6 +583,8 @@ if args.pooled_h:  # first pass with each template's own h(x), only to find the 
     set_pooled_h(reads_by_allele(first))
 
 result = {'genes' : {}, 'groups' : all_groups, 'n_reads' : len(uids)}
+if len(POOLED_H) > 0:  # the pooled h(x) the fits used, so the link and I1 can use the same one (--proto-pooled-h there)
+    result['pooled_h'] = {k : [float(x) for x in v] for k, v in POOLED_H.items()}
 if args.rho_floor_quantile is not None:  # first pass: stage 1 on every gene, for the sample's background distribution of rho
     all_rho = []
     for gene in sorted(reads_by_gene):

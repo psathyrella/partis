@@ -9,6 +9,9 @@ argv = sys.argv[1:]
 def pop(name):
     i = argv.index(name); v = argv[i + 1]; del argv[i : i + 2]; return v
 outfname, protofname, rmdir = pop('--outfname-i1'), pop('--proto-json'), pop('--removal-dir')
+proto_pooled_h = '--proto-pooled-h' in argv  # with --pooled-h: use the prototype's pooled h(x), from --proto-json
+if proto_pooled_h:
+    argv.remove('--proto-pooled-h')
 min_reads = int(pop('--i1-min-reads')) if '--i1-min-reads' in argv else 10  # a kept allele needs this many reads (after clone collapse, <= --max-n-mutes) to be tested
 sys.argv = [sys.argv[0]] + argv
 exec(open('/tmp/dralph/alrm/af/levelfree-frozen8.py').read().split("all_groups = []")[0])
@@ -27,7 +30,10 @@ for g, gfo in proto['genes'].items():
 reads_by_gene = collections.defaultdict(list)  # gene -> [(read's base at each observed mutated position, positions where it isn't observed, its mutations there)]
 all_reads = load_reads(sample_uids())  # the prototype's reads (its --subsample, if set)
 if args.pooled_h:
-    set_pooled_h(all_reads)
+    if proto_pooled_h and 'pooled_h' in proto:  # the prototype's own pooled h(x) (two passes, reads against their closest allele), passed on by the link
+        POOLED_H.update({k : numpy.array(v) for k, v in proto['pooled_h'].items()})
+    else:  # one pass, on the reads as assigned
+        set_pooled_h(all_reads)
 for gene, rl in all_reads.items():
     reads_by_gene[gene] = [(dict(m), unobs(m), n - len(m)) for n, m in rl]
 def window(g):

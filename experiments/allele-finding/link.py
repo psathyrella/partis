@@ -11,6 +11,9 @@ outfname, protofname, defdir, rmdir = pop('--outfname-link'), pop('--proto-json'
 link_closest = '--link-closest' in argv  # leave out each read that is closer to one of the prototype's new alleles than to its template (else: only reads with all of a new allele's SNPs)
 if link_closest:
     argv.remove('--link-closest')
+proto_pooled_h = '--proto-pooled-h' in argv  # with --pooled-h: use the prototype's pooled h(x), from --proto-json
+if proto_pooled_h:
+    argv.remove('--proto-pooled-h')
 sys.argv = [sys.argv[0]] + argv
 exec(open('/tmp/dralph/alrm/af/levelfree-frozen8.py').read().split("all_groups = []")[0])
 args.link_closest = link_closest
@@ -23,7 +26,10 @@ proto = json.load(open(protofname))
 called = set(kept_seqs) | set(na['seq'] for gfo in proto['genes'].values() for na in gfo['new'])
 reads_by_gene = load_reads(sample_uids())  # the prototype's reads (its --subsample, if set)
 if args.pooled_h:
-    set_pooled_h(reads_by_gene)
+    if proto_pooled_h and 'pooled_h' in proto:  # the prototype's own pooled h(x) (two passes, reads against their closest allele)
+        POOLED_H.update({k : numpy.array(v) for k, v in proto['pooled_h'].items()})
+    else:  # one pass, on the reads as assigned
+        set_pooled_h(reads_by_gene)
 def stage3_w0(S, reads, xmax, s1, hx):  # as stage3, but the null uses each position's SHM-only rate w0 (fitted with rho = 0), and the alt its rate w1 (fitted with rho free)
     Sset = set(S)
     Spos = set(p for p, _ in S)
