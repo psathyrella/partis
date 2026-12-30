@@ -1813,7 +1813,7 @@ def synchronize_glfos(ref_glfo, new_glfo, region, ref_label='ref glfo', debug=Fa
     # note that this modifies not only the names in <new_glfo>, but also the sequences (since we want equivalent genes to have identical sequences after synchronization)
     assert region == 'v'  # cysteine stuff would need to be generalized
     genes_in_common, equivalent_gene_pairs = [], []
-    for new_name, new_seq in new_glfo['seqs'][region].items():
+    for new_name, new_seq in list(new_glfo['seqs'][region].items()):  # list(), since equivalent genes get removed and added below
         if new_name in ref_glfo['seqs'][region]:
             if new_seq != ref_glfo['seqs'][region][new_name]:
                 print('%s different sequences for %s:' % (utils.color('red', 'error'), utils.color_gene(new_name)))  # this should really probably be an exception
@@ -1849,7 +1849,7 @@ def synchronize_glfos(ref_glfo, new_glfo, region, ref_label='ref glfo', debug=Fa
     assert 'igdiscover' not in ref_label # partis has to be the <ref_label> for this to work
     if debug:
         print('  attempting to convert igdiscover new-allele names')
-    for new_name, new_seq in new_glfo['seqs'][region].items():
+    for new_name, new_seq in list(new_glfo['seqs'][region].items()):  # list(), since equivalent genes get removed and added below
         if not is_novel(new_name):
             continue
         method, _, _ = split_inferred_allele_name(new_name)
