@@ -9,6 +9,7 @@ import time
 import sys
 import os
 import glob
+import re
 import yaml
 import colored_traceback.always
 
@@ -38,7 +39,7 @@ def get_outfname(args, method, annotation_performance_plots=False, return_parent
 
 # ----------------------------------------------------------------------------------------
 def simulate(args):
-    if utils.output_exists(args, args.simfname):
+    if args.generate_trees_dir is None and utils.output_exists(args, args.simfname):
         return
     cmd_str = args.partis_path + ' simulate --n-leaves ' + str(args.n_leaves) + ' --rearrange-from-scratch --force-dont-generate-germline-set --shm-parameter-dir ' + (utils.scratch_parameter_dir(locus=args.locus) if args.shm_parameter_dir is None else args.shm_parameter_dir)
     cmd_str += ' --allow-nonfunctional-scratch-seqs'
@@ -82,23 +83,38 @@ def simulate(args):
     # glutils.print_glfo(sglfo)
 
     # run simulation
-    def subcmd(n_events, outfname, mut_mult, seed):
+    def treefname(tdir, outfname):  # tree file for the simulation that writes <outfname> (each --unmutated-fraction subset has its own)
+        return '%s/%s-trees.nwk' % (tdir, os.path.basename(utils.getprefix(outfname)))
+    def subcmd(n_events, outfname, mut_mult, seed, shm_dir=None):
+        if args.generate_trees_dir is not None:  # only make the trees (needs R), with the same tree and shm args, for a later run with --input-trees-dir (e.g. on a host without R)
+            tstr = re.sub(r' --n-procs [0-9]+', '', cmd_str) + ' --generate-trees --n-trees %d --outfname %s' % (n_events, treefname(args.generate_trees_dir, outfname))
+            if shm_dir is not None:
+                tstr += ' --shm-parameter-dir ' + shm_dir
+            if seed is not None:
+                tstr += ' --random-seed ' + str(seed)
+            return tstr
         sstr = cmd_str + ' --n-sim-events %d --outfname %s' % (n_events, outfname)
+        if shm_dir is not None:  # argparse keeps the last --shm-parameter-dir
+            sstr += ' --shm-parameter-dir ' + shm_dir
+        if args.input_trees_dir is not None:  # trees from an earlier --generate-trees-dir run: each family's depth comes from its tree's depth percentile in this run's shm distribution, as for trees made here (treegenerator.read_input_tree_file())
+            sstr += ' --input-simulation-treefname %s --choose-trees-in-order' % treefname(args.input_trees_dir, outfname)
         if mut_mult is not None:
             sstr += ' --mutation-multiplier ' + str(mut_mult)
         if seed is not None:
             sstr += ' --random-seed ' + str(seed)
         return sstr
+    if args.generate_trees_dir is not None:
+        utils.mkdir(args.generate_trees_dir)
     if args.unmutated_fraction == 0:
         utils.simplerun(subcmd(args.n_sim_events, args.simfname, args.mut_mult, args.seed), dryrun=args.dryrun)
     else:  # simulate an unmutated fraction of the events separately (mutation multiplier 0), with the same germline set and prevalences, then merge, so the distribution of mutation counts has a spike at zero like a real repertoire with naive cells
         n_unmutated = int(round(args.unmutated_fraction * args.n_sim_events))
         subfos = [(args.n_sim_events - n_unmutated, utils.insert_before_suffix('-mutated', args.simfname), args.mut_mult, args.seed),
-                  (n_unmutated, utils.insert_before_suffix('-unmutated', args.simfname), 0, None if args.seed is None else args.seed + 1000000)]
+                  (n_unmutated, utils.insert_before_suffix('-unmutated', args.simfname), args.unmutated_mutation_multiplier, None if args.seed is None else args.seed + 1000000, args.unmutated_shm_parameter_dir)]
         for sfo in subfos:
             if sfo[0] > 0:
                 utils.simplerun(subcmd(*sfo), dryrun=args.dryrun)
-        if args.dryrun:
+        if args.dryrun or args.generate_trees_dir is not None:
             return
         glfo, antn_list, true_partition = None, [], []
         for sfo in subfos:
@@ -447,6 +463,10 @@ parser.add_argument('--n-sim-alleles-per-gene', default='::', help='see bin/part
 parser.add_argument('--min-sim-allele-prevalence-freq', default=glutils.default_min_allele_prevalence_freq, type=float, help='see bin/partis --help')
 parser.add_argument('--allele-prevalence-freqs', help='colon-separated list of allele prevalence frequencies, including newly-generated snpd genes (ordered alphabetically)')
 parser.add_argument('--dont-remove-template-genes', action='store_true', help='when generating snps, *don\'t* remove the original gene before simulation')  # NOTE template gene removal is the default for glutils.generate_germline_set
+parser.add_argument('--unmutated-mutation-multiplier', type=float, default=0., help='mutation multiplier for the --unmutated-fraction events (default 0, i.e. no SHM). A small value with a naive sample\'s --unmutated-shm-parameter-dir gives a naive component with a few mutations, as real naive cells have from SHM and sequencing error')
+parser.add_argument('--unmutated-shm-parameter-dir', help='shm parameter dir for the --unmutated-fraction events (default: --shm-parameter-dir)')
+parser.add_argument('--generate-trees-dir', help='instead of simulating, only generate the simulation trees (partis simulate --generate-trees, which needs R) and write them to this dir, one file per simulation (two with --unmutated-fraction), for a later run with --input-trees-dir on a host without R. Use with --methods simu')
+parser.add_argument('--input-trees-dir', help='simulate from the trees written by an earlier --generate-trees-dir run with otherwise the same arguments (doesn\'t need R)')
 parser.add_argument('--mut-mult', type=float, help='DO NOT USE use --mutation-multiplier (see below)')
 parser.add_argument('--unmutated-fraction', type=float, default=0., help='simulate this fraction of the events with no SHM (mutation multiplier 0), and the rest with --mutation-multiplier, then merge them, so that the distribution of mutation counts has the spike at zero that real repertoires with naive cells have')
 parser.add_argument('--shm-parameter-dir', help='shm parameter dir for simulation (default: the pooled scratch parameter dir for --locus, see data/recombinator/scratch-parameters/README.md)')
