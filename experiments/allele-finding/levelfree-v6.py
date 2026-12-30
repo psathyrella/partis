@@ -1,0 +1,319 @@
+#!/usr/bin/env python
+# Prototype allele caller on a recorded allele finding run (afrec.json from replay.sh), for comparison with main's calls. Not partis code.
+#
+# For template A, each read r has n_r V mutations (in A's non-excluded region) and a set of (position, base) mutations.
+# Stage 1, per (position p, base b): x_r = n_r minus 1 if r carries b at p, else n_r (the read's number of *other* mutations).
+#   Null (SHM only): P(r carries b at p) = 1 - exp(-w_pb * h(x_r)), with h(x) shared by all positions of the gene (rank 1).
+#   Alt: rho + (1 - rho) * null, i.e. a share rho of reads carries b at p whatever their mutation level.
+#   h(x) is the summed mutation fraction over all (p, b) at each x, which is close to the null for nearly every position.
+# Stage 2: flagged (p, b) are grouped by co-occurrence in the same reads.
+# Stage 3, per group S: y_r = r carries all of S; x_r = n_r - |S carried|; null = product over S, alt = rho + (1 - rho) * null.
+# A new allele is called for S if rho_S >= --min-rho and the likelihood ratio passes --min-lr. The template is kept if the
+# reads carrying none of S's bases are more than --min-rho of the template's reads after subtracting B's expected reverted reads.
+# Rounds: reads carrying S are moved to the new allele (S removed from their mutations), and stage 1-3 repeat on each allele's reads.
+from __future__ import print_function
+import sys, json, argparse, collections, math, os
+import numpy
+import scipy.sparse
+from scipy.optimize import minimize_scalar, minimize
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--afrec', required=True)
+parser.add_argument('--gl-seqs', required=True, help='json: gene -> seq for the inference starting set')
+parser.add_argument('--min-rho', type=float, default=0.02)
+parser.add_argument('--min-lr', type=float, default=30.)
+parser.add_argument('--min-count', type=int, default=5, help='skip (p, b) carried by fewer reads than this')
+parser.add_argument('--max-snps', type=int, default=8)
+parser.add_argument('--n-rounds', type=int, default=2)
+parser.add_argument('--max-n-mutes', type=int, help='if set, ignore reads with more mutations than this (main uses 23)')
+parser.add_argument('--only-chosen', action='store_true', help='use only clone-collapse representatives (main\'s read set)')
+parser.add_argument('--debug', type=int, default=0)
+parser.add_argument('--subsample', type=int, help='use a random subsample of this many reads (all genes together)')
+parser.add_argument('--seed', type=int, default=1)
+parser.add_argument('--saturating-null', action='store_true', help='null rate c * (1 - exp(-w h(x) / c)) with a per-(p, b) ceiling c, since a position\'s fraction carrying one base levels off below 1')
+parser.add_argument('--outfname')
+args = parser.parse_args()
+
+rec = json.load(open(args.afrec))
+glseqs = json.load(open(args.gl_seqs))
+chosen = set(rec['chosen'])
+
+def bin_counts(xs, ys, xmax):
+    n = numpy.bincount(xs, minlength=xmax + 1).astype(float)
+    k = numpy.bincount(xs, weights=ys, minlength=xmax + 1).astype(float)
+    return n, k
+
+def nll(pi, n, k):
+    pi = numpy.clip(pi, 1e-12, 1 - 1e-12)
+    return -numpy.sum(k * numpy.log(pi) + (n - k) * numpy.log(1 - pi))
+
+def fit_null_alt(n, k, hx, jstart=0, r0=None):  # n, k per x bin; hx shared shape; the offset applies at x >= <jstart>. returns (w, nll0, rho, w_alt, nll1, r0)
+    def pnull(w): return 1 - numpy.exp(-w * hx)
+    if r0 is None:
+        r0 = minimize_scalar(lambda lw: nll(pnull(math.exp(lw)), n, k), bounds=(-20, 10), method='bounded')
+    w0, l0 = math.exp(r0.x), r0.fun
+    step = (numpy.arange(len(hx)) >= jstart).astype(float)
+    def f1(par):
+        rho, lw = par
+        rx = rho * step
+        return nll(rx + (1 - rx) * pnull(math.exp(lw)), n, k)
+    best = None
+    for rho_start in [0.01, 0.1, 0.5, 0.9]:
+        r1 = minimize(f1, [rho_start, r0.x], bounds=[(0., 1.), (-20, 10)], method='L-BFGS-B')
+        if best is None or r1.fun < best.fun:
+            best = r1
+    rho, lw1 = best.x
+    l1 = min(best.fun, l0)
+    if True:
+        return w0, l0, rho, math.exp(lw1), l1, r0
+    return w0, l0, rho, math.exp(lw1), l1
+
+RHO_GRID = numpy.concatenate([[0.], numpy.logspace(-3.5, 0, 50)])
+LW_GRID = numpy.linspace(-12., 6., 91)  # log w
+
+C_GRID = numpy.array([1., 0.7, 0.5, 0.35, 0.25, 0.18, 0.12, 0.08])
+def grid_fit(N, K, hx, jstarts):  # N, K: (n_pb, X) reads and carriers per x. For each pb: null (rho = 0) and best alt over rho, w, jstart on a grid. Returns dict of arrays
+    X = len(hx)
+    W = numpy.exp(LW_GRID)
+    if args.saturating_null:  # the w axis runs over (c, w) pairs
+        p0 = numpy.concatenate([c * (1 - numpy.exp(-numpy.outer(W, hx) / c)) for c in C_GRID])
+        Cs = numpy.repeat(C_GRID, len(W))
+        W = numpy.tile(W, len(C_GRID))
+    else:
+        p0 = 1 - numpy.exp(-numpy.outer(W, hx))  # (n_w, X)
+        Cs = numpy.ones(len(W))
+    best = None
+    for j in jstarts:
+        step = (numpy.arange(X) >= j).astype(float)
+        rx = numpy.outer(RHO_GRID, step)  # (n_rho, X)
+        P = rx[:, None, :] + (1 - rx[:, None, :]) * p0[None, :, :]  # (n_rho, n_w, X)
+        P = numpy.clip(P, 1e-12, 1 - 1e-12)
+        lP, l1P = numpy.log(P).reshape(-1, X), numpy.log(1 - P).reshape(-1, X)
+        ll = lP @ K.T + l1P @ (N - K).T  # (n_rho * n_w, n_pb)
+        ll = ll.reshape(len(RHO_GRID), len(W), -1)
+        if best is None:
+            null_ll = ll[0].max(axis=0)
+            null_iw = ll[0].argmax(axis=0)
+            best = {'ll' : numpy.full(N.shape[0], -numpy.inf), 'rho' : numpy.zeros(N.shape[0]), 'w1' : numpy.zeros(N.shape[0]), 'jstart' : numpy.zeros(N.shape[0], dtype=int)}
+        flat = ll.reshape(-1, ll.shape[2])
+        imax = flat.argmax(axis=0)
+        llmax = flat.max(axis=0)
+        better = llmax > best['ll']
+        irho, iw = numpy.unravel_index(imax, (len(RHO_GRID), len(W)))
+        best['ll'] = numpy.where(better, llmax, best['ll'])
+        best['rho'] = numpy.where(better, RHO_GRID[irho], best['rho'])
+        best['w1'] = numpy.where(better, W[iw], best['w1'])
+        best['c1'] = numpy.where(better, Cs[iw], best.get('c1', numpy.ones(N.shape[0])))
+        best['jstart'] = numpy.where(better, j, best['jstart'])
+    best['lr'] = 2 * (best['ll'] - null_ll)
+    best['w0'] = W[null_iw]
+    best['c0'] = Cs[null_iw]
+    return best
+
+def stage1(reads, xmax):  # reads: list of (n, frozenset of (p, b)); returns {(p, b) : info}, and the shared shape h(x)
+    ns = numpy.array([n for n, _ in reads])
+    N_all = numpy.bincount(ns, minlength=xmax + 2).astype(float)
+    carrier_n = collections.defaultdict(list)
+    for n, m in reads:
+        for pb in m:
+            carrier_n[pb].append(n)
+    nk = {}
+    for pb, cns in carrier_n.items():
+        C = numpy.bincount(cns, minlength=xmax + 2).astype(float)
+        k = C[1:]  # carriers with total n have n - 1 other mutations
+        n = N_all[:-1] - C[:-1] + C[1:]  # reads with x other mutations: non-carriers with total x, plus carriers with total x + 1
+        nk[pb] = (n, k)
+    # shared shape: at each x, the mean over every possible (p, b) of the fraction carrying it, leaving out the top 1% at that x (new alleles' positions)
+    L = len(set(p for p, _ in carrier_n)) or 1
+    fracs = numpy.array([k / numpy.maximum(n, 1) for n, k in nk.values()])  # (n_pb, xmax + 1)
+    n_trim = max(1, int(0.01 * len(nk)))
+    hx = numpy.sort(fracs, axis=0)[: len(nk) - n_trim].sum(axis=0) / (3. * L)
+    hx = numpy.maximum(hx, 1e-6)
+    pbs = [pb for pb in nk if nk[pb][1].sum() >= args.min_count]
+    out = {}
+    if len(pbs) == 0:
+        return out, hx
+    N = numpy.array([nk[pb][0] for pb in pbs])
+    K = numpy.array([nk[pb][1] for pb in pbs])
+    fit = grid_fit(N, K, hx, range(args.max_snps))  # the offset can start at x = j: a multi-snp allele's reads carry its other snps, so they start at x = Nsnp - 1
+    for i, pb in enumerate(pbs):
+        out[pb] = {'count' : int(K[i].sum()), 'rho' : float(fit['rho'][i]), 'lr' : float(fit['lr'][i]), 'w0' : float(fit['w0'][i]), 'w1' : float(fit['w1'][i]), 'c0' : float(fit['c0'][i]), 'c1' : float(fit['c1'][i]), 'jstart' : int(fit['jstart'][i])}
+    return out, hx
+
+def pair_links(reads, s1, hx, xmax):  # pairs of (p, b) carried by the same reads far more often than independent SHM predicts
+    pbs = sorted(s1)
+    if len(pbs) < 2:
+        return []
+    ipb = {pb : i for i, pb in enumerate(pbs)}
+    rows, cols = [], []
+    for ir, (n, m) in enumerate(reads):
+        for pb in m:
+            if pb in ipb:
+                rows.append(ir); cols.append(ipb[pb])
+    M = scipy.sparse.csr_matrix((numpy.ones(len(rows)), (rows, cols)), shape=(len(reads), len(pbs)))
+    O = (M.T @ M).toarray()
+    xs = numpy.array([min(n, xmax) for n, _ in reads])
+    w = numpy.array([s1[pb]['w0'] for pb in pbs])
+    Q = 1 - numpy.exp(-numpy.outer(hx[xs], w))  # (reads, pbs): null probability of carrying each (p, b), at the read's total count
+    E = Q.T @ Q
+    links = []
+    iu = numpy.triu_indices(len(pbs), k=1)
+    o, e = O[iu], numpy.maximum(E[iu], 1e-9)
+    lr = 2 * (numpy.where(o > 0, o * numpy.log(numpy.maximum(o, 1e-9) / e), 0.) - (o - e))
+    good = (o >= args.min_count) & (o >= 5 * e) & (lr >= args.min_lr)
+    for i, j in zip(iu[0][good], iu[1][good]):
+        if pbs[i][0] != pbs[j][0]:
+            links.append((pbs[i], pbs[j], float(o[i * 0 + 0] if False else O[i, j]), float(E[i, j])))
+    return links
+
+def components(nodes, links):
+    parent = {n : n for n in nodes}
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+    for a, b, _, _ in links:
+        parent[find(a)] = find(b)
+    comps = collections.defaultdict(list)
+    for n in nodes:
+        comps[find(n)].append(n)
+    return list(comps.values())
+
+def group_positions(flagged, reads):  # greedy: link two (p, b) if the reads carrying both are at least half of the reads carrying the rarer one
+    carriers = {pb : set(i for i, (n, m) in enumerate(reads) if pb in m) for pb in flagged}
+    groups = []
+    for pb in sorted(flagged, key=lambda q: -len(carriers[q])):
+        placed = False
+        for grp in groups:
+            if all(len(carriers[pb] & carriers[q]) >= 0.5 * min(len(carriers[pb]), len(carriers[q])) for q in grp) and pb[0] not in [q[0] for q in grp]:
+                grp.append(pb)
+                placed = True
+                break
+        if not placed:
+            groups.append([pb])
+    return groups
+
+def stage3(S, reads, xmax, s1, hx):  # joint fit for group S
+    Sset = set(S)
+    xs, ys = [], []
+    for n, m in reads:
+        nS = len(Sset & m)
+        xs.append(min(n - nS, xmax))
+        ys.append(1. if nS == len(Sset) else 0.)
+    xs, ys = numpy.array(xs), numpy.array(ys)
+    n, k = bin_counts(xs, ys, xmax)
+    pnull = numpy.ones(xmax + 1)
+    for pb in S:
+        c = s1[pb]['c1']
+        pnull *= c * (1 - numpy.exp(-s1[pb]['w1'] * hx / c))
+    l0 = nll(pnull, n, k)
+    r = minimize_scalar(lambda rho: nll(rho + (1 - rho) * pnull, n, k), bounds=(0., 1.), method='bounded')
+    rho, l1 = r.x, min(r.fun, l0)
+    n_with_none = sum(1 for _, m in reads if len(Sset & m) == 0)
+    return {'rho' : rho, 'lr' : 2 * (l0 - l1), 'n_all' : int(k.sum()), 'n_none' : n_with_none, 'n_reads' : len(reads)}
+
+def template_test(allS, reads, xmax, hx):  # is the template present? reads carrying none of the new alleles' bases: share rho_A at every mutation level, vs only new-allele reads with all of S reverted by SHM, at rate (1 - exp(-w h(x)))^N
+    N = len(allS)
+    xs = numpy.array([min(n - len(allS & m), xmax) for n, m in reads])
+    ys = numpy.array([1. if len(allS & m) == 0 else 0. for n, m in reads])
+    n, k = bin_counts(xs, ys, xmax)
+    def pnull(w): return (1 - numpy.exp(-w * hx)) ** N
+    r0 = minimize_scalar(lambda lw: nll(pnull(math.exp(lw)), n, k), bounds=(-20, 10), method='bounded')
+    def f1(par):
+        rho, lw = par
+        return nll(rho + (1 - rho) * pnull(math.exp(lw)), n, k)
+    best = None
+    for rho_start in [0.01, 0.1, 0.5, 0.9]:
+        r1 = minimize(f1, [rho_start, r0.x], bounds=[(0., 1.), (-20, 10)], method='L-BFGS-B')
+        if best is None or r1.fun < best.fun:
+            best = r1
+    return {'rho' : best.x[0], 'lr' : 2 * (r0.fun - min(best.fun, r0.fun)), 'n_none' : int(k.sum())}
+
+def call_alleles(template, tseq, reads, depth=0):
+    xmax = max(n for n, _ in reads) if len(reads) > 0 else 0
+    if len(reads) < 50:
+        return [], True
+    s1, hx = stage1(reads, xmax)
+    flagged = [pb for pb, fo in s1.items() if fo['rho'] >= args.min_rho and fo['lr'] >= args.min_lr and tseq[pb[0]] != pb[1]]
+    if args.debug:
+        for pb in sorted(s1, key=lambda q: -s1[q]['lr'])[:8]:
+            fo = s1[pb]
+            print('%s  %s %3d %s  count %5d  rho %.3f  lr %8.1f  %s' % ('  ' * depth, template, pb[0], pb[1], fo['count'], fo['rho'], fo['lr'], 'FLAG' if pb in flagged else ''))
+    groups = [g for g in group_positions(flagged, reads) if len(g) <= args.max_snps]
+    new_alleles = []
+    keep_template = True
+    for S in groups:
+        s3 = stage3(S, reads, xmax, s1, hx)
+        if args.debug:
+            print('%s  group %s: rho %.3f lr %.1f  (%d all, %d none, of %d)' % ('  ' * depth, ' '.join('%d%s' % pb for pb in sorted(S)), s3['rho'], s3['lr'], s3['n_all'], s3['n_none'], s3['n_reads']))
+        all_groups.append({'template' : template, 'depth' : depth, 'snps' : sorted(S), 'rho' : s3['rho'], 'lr' : s3['lr'], 'min_s1_lr' : min(s1[pb]['lr'] for pb in S), 'min_s1_rho' : min(s1[pb]['rho'] for pb in S)})
+        if s3['rho'] < args.min_rho or s3['lr'] < args.min_lr:
+            continue
+        nseq = list(tseq)
+        for p, b in S:
+            nseq[p] = b
+        new_alleles.append({'template' : template, 'snps' : sorted(S), 'seq' : ''.join(nseq), 'rho' : s3['rho'], 'lr' : s3['lr']})
+    # template: share of reads carrying none of any new allele's bases, against that expected from the new alleles' reads with all their snps reverted (ignored: small)
+    if len(new_alleles) > 0:
+        allS = set(pb for na in new_alleles for pb in na['snps'])
+        tt = template_test(allS, reads, xmax, hx)
+        keep_template = tt['rho'] >= args.min_rho and tt['lr'] >= args.min_lr
+        if args.debug:
+            print('%s  template %s: rho %.3f lr %.1f (%d reads with none of the new bases)  %s' % ('  ' * depth, template, tt['rho'], tt['lr'], tt['n_none'], 'keep' if keep_template else 'remove'))
+    if depth + 1 < args.n_rounds and len(new_alleles) > 0:  # move each new allele's reads to it, then look again in each allele's reads
+        assigned = {}  # each read goes to whichever allele it's closest to (the template, or a new allele): distance to new allele B = n - 2 |S & m| + |S|
+        for i, (n, m) in enumerate(reads):
+            best, bestdist = None, n
+            for na in new_alleles:
+                Sset = set(na['snps'])
+                dist = n - 2 * len(Sset & m) + len(Sset)
+                if dist < bestdist or (dist == bestdist and best is not None and len(Sset) > len(best['snps'])):
+                    best, bestdist = na, dist
+            if best is not None:
+                assigned[i] = best
+        t_reads = [reads[i] for i in range(len(reads)) if i not in assigned]
+        extra = []
+        def relative_to(m, Sset, nseq):  # read's mutations relative to the new allele: those outside S, plus S positions where the read has the template's base
+            Spos = set(p for p, _ in Sset)
+            rel = set(pb for pb in m if pb not in Sset)
+            mpos = set(p for p, _ in m)
+            rel |= set((p, tseq[p]) for p in Spos if p not in mpos)
+            return frozenset(rel)
+        for na in new_alleles:
+            Sset = set(na['snps'])
+            na_reads = [(len(relative_to(m, Sset, na['seq'])), relative_to(m, Sset, na['seq'])) for i, (n, m) in enumerate(reads) if assigned.get(i) is na]
+            sub, _ = call_alleles(template + '|' + '.'.join('%d%s' % pb for pb in na['snps']), na['seq'], na_reads, depth=depth + 1)
+            Spos = set(p for p, _ in Sset)
+            sub = [s for s in sub if not any(p in Spos for p, _ in s['snps'])]  # a sub-allele that changes one of S's positions is a partial of the template, not a new allele
+            for s in sub:
+                s['snps'] = sorted(set(s['snps']) | Sset)
+            extra += sub
+        if keep_template:
+            sub, _ = call_alleles(template, tseq, t_reads, depth=depth + 1)
+            extra += [s for s in sub if s['seq'] not in [n['seq'] for n in new_alleles]]
+        new_alleles += [e for e in extra if e['seq'] not in [n['seq'] for n in new_alleles]]
+    return new_alleles, keep_template
+
+all_groups = []  # every group that reached stage 3, for threshold scans
+uids = sorted(rec['reads'])
+if args.subsample is not None and args.subsample < len(uids):
+    numpy.random.seed(args.seed)
+    uids = sorted(numpy.random.choice(uids, size=args.subsample, replace=False))
+reads_by_gene = collections.defaultdict(list)
+for uid in uids:
+    gene, n, muts = rec['reads'][uid]
+    if args.only_chosen and uid not in chosen:
+        continue
+    if args.max_n_mutes is not None and n > args.max_n_mutes:
+        continue
+    reads_by_gene[gene].append((n, frozenset((p, b) for p, b in muts)))
+
+result = {'genes' : {}, 'groups' : all_groups, 'n_reads' : len(uids)}
+for gene in sorted(reads_by_gene):
+    new_alleles, keep_template = call_alleles(gene, glseqs[gene], reads_by_gene[gene])
+    result['genes'][gene] = {'n_reads' : len(reads_by_gene[gene]), 'keep_template' : keep_template, 'new' : new_alleles}
+    if args.debug:
+        print('%s  %d reads  keep %s  new: %s' % (gene, len(reads_by_gene[gene]), keep_template, ' '.join('+' + '.'.join('%d%s' % pb for pb in na['snps']) for na in new_alleles)))
+if args.outfname is not None:
+    json.dump(result, open(args.outfname, 'w'), default=lambda o: o.item() if hasattr(o, 'item') else str(o))
