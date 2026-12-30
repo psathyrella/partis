@@ -40,6 +40,7 @@ parser.add_argument('--saturating-null', action='store_true', help='null rate c 
 parser.add_argument('--smooth-h', action='store_true', help='replace the shared shape h(x) with its weighted isotonic (non-decreasing) fit, weights = reads at each x: h(x) is noisy where few reads have that many mutations')
 parser.add_argument('--stage3-refit', action='store_true', help='stage 3: refit one multiplier on the group\'s SHM rates separately under the null and the alternative, instead of using the rates fitted in stage 1 with rho free')
 parser.add_argument('--outfname')
+parser.add_argument('--weight-carriers', action='store_true', help='stage 2 grouping and --consensus-extend count each carrier with its probability of carrying the base(s) from the allele rather than SHM (from the stage 1 / stage 3 fit at the read\'s x), instead of counting every carrier as 1, so that reads with many mutations, which carry hot-spot bases by SHM, don\'t swamp the allele\'s own reads')
 parser.add_argument('--groups-all', action='store_true', help='with --keep-clone-reads: use the recording\'s collapse groups of every read (\'groups_all\', in afrec-g.json), including reads with more than 23 mutations, so that --max-n-mutes above 23 has reads to add')
 parser.add_argument('--cross-closest', action='store_true', help='(with --pooled-h) after the first pass, move each read to another template if that template or one of its first-pass new alleles is strictly closer to the read than its own template (same length, within --max-snps)')
 parser.add_argument('--stage3-null-w0', action='store_true', help='stage 3: the SHM-only explanation (rho = 0) uses each position\'s rate fitted with rho = 0 in stage 1 (w0), as the link does, rather than the rate fitted with rho free (w1)')
@@ -296,13 +297,27 @@ def components(nodes, links):
         comps[find(n)].append(n)
     return list(comps.values())
 
-def group_positions(flagged, reads):  # greedy: link two (p, b) if the reads carrying both are at least half of the reads carrying the rarer one
+def allele_prob(fo, x, hx):  # probability that a read with base b at p and x other mutations got b from the allele rather than SHM, from (p, b)'s stage 1 fit
+    x = numpy.minimum(x, len(hx) - 1)
+    rho = fo['rho'] * (x >= fo.get('jstart', 0))
+    s = 1 - numpy.exp(-fo['w1'] * hx[x])
+    return rho / numpy.maximum(rho + (1 - rho) * s, 1e-12)
+
+def group_positions(flagged, reads, s1=None, hx=None):  # greedy: link two (p, b) if the reads carrying both are at least half of the reads carrying the rarer one
     carriers = {pb : set(i for i, (n, m) in enumerate(reads) if pb in m) for pb in flagged}
+    if args.weight_carriers:  # each carrier counts with its probability of carrying b from the allele (near 1 at low x, small at high x where SHM puts b there)
+        wt = {pb : {i : float(allele_prob(s1[pb], reads[i][0] - 1, hx)) for i in carriers[pb]} for pb in flagged}
+        def linked(pb, q):
+            both = carriers[pb] & carriers[q]
+            return all(sum(wt[r][i] for i in both) >= 0.5 * sum(wt[r].values()) for r in [pb, q])
+    else:
+        def linked(pb, q):
+            return len(carriers[pb] & carriers[q]) >= 0.5 * max(len(carriers[pb]), len(carriers[q]))  # max, not min: within one allele's reads, every hot spot's carriers are nearly all also carriers of the allele's snps
     groups = []
     for pb in sorted(flagged, key=lambda q: -len(carriers[q])):
         placed = False
         for grp in groups:
-            if all(len(carriers[pb] & carriers[q]) >= 0.5 * max(len(carriers[pb]), len(carriers[q])) for q in grp) and pb[0] not in [q[0] for q in grp]:  # max, not min: within one allele's reads, every hot spot's carriers are nearly all also carriers of the allele's snps
+            if all(linked(pb, q) for q in grp) and pb[0] not in [q[0] for q in grp]:
                 grp.append(pb)
                 placed = True
                 break
@@ -388,7 +403,7 @@ def call_alleles(template, tseq, reads, depth=0):
         rtag, rtitle = 'round%d-' % (depth + 1), 'round %d (%d reads%s): ' % (depth + 1, len(reads), ', those not closer to a new allele found in round 1' if depth > 0 else '')
         protoplots.h_plot(args.plotdir, template, PLOT_STASH['hx_raw'], hx, PLOT_STASH['N_all'], tag=rtag, ttag=rtitle)
         plot_stage1(template, tseq, s1, hx, flagged, PLOT_STASH['nk'], len(reads), rtag, rtitle)
-    groups = [g for g in group_positions(flagged, reads) if len(g) <= args.max_snps]
+    groups = [g for g in group_positions(flagged, reads, s1=s1, hx=hx) if len(g) <= args.max_snps]
     groups = [g for g in groups if len(g) > 1 or (s1[g[0]]['lr'] >= args.min_lr and s1[g[0]]['rho'] >= args.min_rho)]  # a single position has no co-occurrence to back it up, so it needs the full threshold on its own
     new_alleles = []
     keep_template = True
@@ -416,17 +431,26 @@ def call_alleles(template, tseq, reads, depth=0):
             continue
         if args.consensus_extend:
             Sset = set(S)
-            carriers = [m for n, m in reads if Sset <= m]
+            carrier_reads = [(n, m) for n, m in reads if Sset <= m]
+            carriers = [m for n, m in carrier_reads]
             if len(carriers) >= 10:
+                if args.weight_carriers:  # each carrier counts with its probability of being the new allele's, from the group's stage 3 rho and its positions' SHM rates
+                    xs = numpy.minimum(numpy.array([n - len(S) for n, _ in carrier_reads]), len(hx) - 1)
+                    shm = numpy.ones(len(xs))
+                    for pb in S:
+                        shm *= 1 - numpy.exp(-s1[pb]['w1'] * hx[xs])
+                    cw = s3['rho'] / numpy.maximum(s3['rho'] + (1 - s3['rho']) * shm, 1e-12)
+                else:
+                    cw = numpy.ones(len(carriers))
                 bcount = collections.defaultdict(collections.Counter)
                 n_unobs = collections.Counter()
-                for m in carriers:
+                for m, w in zip(carriers, cw):
                     for p, b in m:
-                        bcount[p][b] += 1
+                        bcount[p][b] += w
                     for p in unobs(m):
-                        n_unobs[p] += 1
+                        n_unobs[p] += w
                 Spos = set(p for p, _ in S)
-                extra = [(p, c.most_common(1)[0][0]) for p, c in bcount.items() if p not in Spos and c.most_common(1)[0][1] >= 0.6 * (len(carriers) - n_unobs[p])]
+                extra = [(p, c.most_common(1)[0][0]) for p, c in bcount.items() if p not in Spos and c.most_common(1)[0][1] >= 0.6 * (sum(cw) - n_unobs[p])]
                 if args.debug and extra:
                     print('%s    consensus of %d carriers adds %s' % ('  ' * depth, len(carriers), ' '.join('%d%s' % pb for pb in sorted(extra))))
                 S = sorted(set(S) | set(extra))
