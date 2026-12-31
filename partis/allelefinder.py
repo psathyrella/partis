@@ -298,8 +298,8 @@ class AlleleFinder(object):
         gene = info[self.region + '_gene']
         gl, qr = info[self.region + '_gl_seq'], info[self.region + '_qr_seqs'][0]
         d5 = info[self.region + '_5p_del']
-        muts = [[i + d5, q] for i, (g, q) in enumerate(zip(gl, qr)) if q != g and q not in utils.all_ambiguous_bases]
-        ambig = [i + d5 for i, q in enumerate(qr) if q in utils.all_ambiguous_bases]
+        muts = [[i + d5, q] for i, (g, q) in enumerate(zip(gl, qr)) if q != g and q not in utils.all_ambiguous_bases and g not in utils.all_ambiguous_bases]
+        ambig = [i + d5 for i, (g, q) in enumerate(zip(gl, qr)) if q in utils.all_ambiguous_bases or g in utils.all_ambiguous_bases]  # an ambiguous base in the read or the germline: not observed
         self.record['spans'][uid] = [gene, d5, d5 + len(gl), muts, ambig]
 
     # ----------------------------------------------------------------------------------------
