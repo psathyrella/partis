@@ -48,6 +48,10 @@ parser.add_argument('--cross-closest', action='store_true', help='(with --pooled
 parser.add_argument('--stage3-null-w0', action='store_true', help='group test: the SHM-only explanation (rho = 0) uses each position\'s rate fitted with rho = 0 in the single-position test (w0), as the link does, rather than the rate fitted with rho free (w1)')
 parser.add_argument('--pooled-h', action='store_true', help='measure the shared SHM shape h(x) once from every gene\'s reads (each gene\'s h(x) weighted by its reads at each x), instead of from each template\'s own reads; each (position, base) keeps its own w')
 parser.add_argument('--max-w', type=float, help='upper limit on w, each (position, base)\'s SHM rate relative to h(x), in every fit (single-position test, group test, template test, and the link and the neighbour test, which use these fits); without it w is searched up to e^6 = 403 in the single-position test and e^10 in the template test')
+parser.add_argument('--spans', choices=['mask', 'quantile', 'cap'], help='(P17; needs --keep-clone-reads and an afrec.json with \'spans\') which positions of each read count, from every read\'s V span: mask: each read is observed only inside its own span less --span-margin at each end, and no read is dropped; quantile: main\'s way, each gene leaves out the 5\' and 3\' deletion lengths that cover --span-quantile of its reads, drops reads with longer deletions, and is left out if fewer than 150 positions remain; cap: as quantile at 0.99, with each exclusion at most --span-cap')
+parser.add_argument('--span-margin', type=int, default=0, help='--spans mask: positions left out inside each end of each read\'s span')
+parser.add_argument('--span-quantile', type=float, default=0.99, help='--spans quantile')
+parser.add_argument('--span-cap', type=int, default=15, help='--spans cap')
 parser.add_argument('--plotdir', help='if set, write plots of every step (h(x), single-position test, group test, template test, clone collapse) and an index.html here')
 args = parser.parse_args()
 
@@ -64,8 +68,52 @@ class Read(frozenset):  # a read's observed mutations (position, base), with .u,
         r = frozenset.__new__(cls, muts); r.u = frozenset(u); return r
 def unobs(m):
     return getattr(m, 'u', frozenset())
+def span_records():  # (P17, --spans) uid -> (gene, n, observed mutations, unobserved positions) from rec['spans'], or None for a read that is dropped
+    sp = rec['spans']
+    excl = {}
+    if args.spans in ('quantile', 'cap'):
+        dels = collections.defaultdict(lambda: ([], []))
+        for u, (g, st, en, _, _) in sp.items():
+            dels[g][0].append(st); dels[g][1].append(len(glseqs[g]) - en)
+        q = args.span_quantile if args.spans == 'quantile' else 0.99
+        def qlen(v):  # as allelefinder.set_excluded_bases(): the smallest deletion length whose cumulative share of reads is above q
+            c = collections.Counter(v); run = 0
+            for d in sorted(c):
+                run += c[d]
+                if run / len(v) > q: return d
+            return max(v)
+        for g, (d5, d3) in dels.items():
+            e5, e3 = qlen(d5), qlen(d3)
+            if args.spans == 'cap': e5, e3 = min(e5, args.span_cap), min(e3, args.span_cap)
+            excl[g] = (e5, e3) if len(glseqs[g]) - e5 - e3 >= 150 else None  # main's --min-allele-finding-gene-length
+    out = {}
+    for u, (g, st, en, muts, amb) in sp.items():
+        L = len(glseqs[g])
+        if args.spans == 'mask':
+            lo, hi = st + args.span_margin, en - args.span_margin
+        else:
+            if excl[g] is None or st > excl[g][0] or L - en > excl[g][1]:
+                out[u] = None; continue
+            lo, hi = excl[g][0], L - excl[g][1]
+        obs = [(p, b) for p, b in muts if lo <= p < hi]
+        out[u] = (g, len(obs), obs, frozenset(range(0, max(lo, 0))) | frozenset(range(max(hi, 0), L)) | frozenset(p for p in amb if lo <= p < hi))
+    return out
+
 def load_reads(uids=None):  # gene -> [(n, Read)], n the read's full mutation count
     out = collections.defaultdict(list)
+    if args.spans is not None:  # P17: every read's span (rec['spans']) and the collapse groups of all of them (rec['groups_span']); --keep-clone-reads as below
+        assert args.keep_clone_reads
+        srec = span_records()
+        uset = None if uids is None else set(uids)
+        for grp in rec['groups_span']:
+            grp = [u for u in grp if srec.get(u) is not None and (uset is None or u in uset) and (args.max_n_mutes is None or srec[u][1] <= args.max_n_mutes)]
+            seen = set()
+            for uid in sorted(grp, key=lambda q: (srec[q][1], q)):
+                gene, n, muts, un = srec[uid]
+                u = frozenset(seen)
+                out[gene].append((n, Read([(p, b) for p, b in muts if p not in u], u | un)))
+                seen |= set(p for p, _ in muts)
+        return out
     if args.keep_clone_reads:
         uset = None if uids is None else set(uids)  # a subsample (--subsample) keeps only its own reads of each group
         for grp in rec['groups_all' if args.groups_all else 'groups']:
@@ -561,7 +609,7 @@ def plot_stage1(template, tseq, s1, hx, flagged, nk, nreads, rtag, rtitle):  # s
 
 def sample_uids():  # every read, or the random subsample --subsample (the same one in the new-allele search, the link and the neighbour test)
     left_out = set(rec.get('even_filter', {}).get('left_out', []))  # reads checks/even_filter.py left out: drawn as if present, then dropped, so the subsample is the unfiltered one less those reads
-    uids = sorted(list(rec['reads']) + list(left_out))
+    uids = sorted(set(rec['spans'] if args.spans is not None else rec['reads']) | left_out)  # --spans: every read, not just those main kept
     if args.subsample is not None and args.subsample < len(uids):
         numpy.random.seed(args.seed)
         uids = sorted(numpy.random.choice(uids, size=args.subsample, replace=False))
