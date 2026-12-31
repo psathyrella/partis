@@ -12,7 +12,7 @@ def final_sets(O):
     out['main'] = glutils.read_glfo(O + '/partis/sw/germline-sets', 'igh')['seqs']['v']
     removal = glutils.read_glfo(O + '/allele-removal', 'igh')['seqs']['v']
     out['removal'] = dict(removal)
-    pr = json.load(open(O + '/f8i1-cur-t0.1.json'))
+    pr = json.load(open(O + '/f8i1-%s-t0.1.json' % os.environ.get('TAG', 'cur')))  # $TAG: e.g. curev (uneven reads left out)
     seqs = dict(removal)
     for g, gfo in pr['genes'].items():
         if not gfo['keep_template'] and g in seqs: del seqs[g]
