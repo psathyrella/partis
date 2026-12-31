@@ -25,7 +25,7 @@ def ratios(lab):  # (read ratios, shuffled-copy ratios) by mutation range
             for i, (lo, hi) in enumerate(MR):
                 if lo <= n <= hi: out[i].append(numpy.log2(s / med[n]))
     return obs, sh
-fig, axes = plt.subplots(1, len(MR), figsize=(16, 5.6), sharey=True)
+fig, axes = plt.subplots(2, len(MR), figsize=(16, 10), sharey='row')  # top row log y, bottom row linear y
 allsh = collections.defaultdict(list)
 for name, labs, col in SAMPLES:
     obs = collections.defaultdict(list)
@@ -37,17 +37,18 @@ for name, labs, col in SAMPLES:
     for i in range(len(MR)):
         v = numpy.clip(obs[i], BINS[0], BINS[-1])
         if len(v) < 50: continue
-        axes[i].hist(v, bins=BINS, density=True, histtype='step', color=col, lw=2, label=name)
-for i, (lo, hi) in enumerate(MR):
-    ax = axes[i]
-    ax.hist(numpy.clip(allsh[i], BINS[0], BINS[-1]), bins=BINS, density=True, color='#d6d5cf', zorder=0, label='shuffled copies (all samples)')
-    ax.set_yscale('log'); ax.set_ylim(1e-4, 3)
-    ax.set_title('reads with %d-%d V mutations' % (lo, hi), fontsize=10, loc='left')
-    ax.set_xlabel('log2(read / median of shuffled copies)')
-    ax.spines['top'].set_visible(False); ax.spines['right'].set_visible(False); ax.grid(alpha=0.25, lw=0.5)
-axes[0].set_ylabel('reads (density)')
-handles, labels = axes[0].get_legend_handles_labels()
+        for r in range(2): axes[r, i].hist(v, bins=BINS, density=True, histtype='step', color=col, lw=2, label=name)
+for r in range(2):
+    for i, (lo, hi) in enumerate(MR):
+        ax = axes[r, i]
+        ax.hist(numpy.clip(allsh[i], BINS[0], BINS[-1]), bins=BINS, density=True, color='#d6d5cf', zorder=0, label='shuffled copies (all samples)')
+        if r == 0: ax.set_yscale('log'); ax.set_ylim(1e-4, 3)
+        ax.set_title('reads with %d-%d V mutations%s' % (lo, hi, ', log scale' if r == 0 else ', linear scale'), fontsize=10, loc='left')
+        ax.set_xlabel('log2(read / median of shuffled copies)')
+        ax.spines['top'].set_visible(False); ax.spines['right'].set_visible(False); ax.grid(alpha=0.25, lw=0.5)
+    axes[r, 0].set_ylabel('reads (density)')
+handles, labels = axes[0, 0].get_legend_handles_labels()
 fig.legend(handles, labels, loc='lower center', ncol=3, frameon=False, fontsize=10, bbox_to_anchor=(0.5, -0.01))
 fig.suptitle('How unevenly each read\'s V mutations are spread along V (Greenwood\'s statistic), against shuffled copies with the same number of mutations placed with the sample\'s mutation rate at each position\n(right = more uneven; values above 3 are put in the last bin)', fontsize=11, x=0.01, ha='left')
-plt.tight_layout(rect=(0, 0.1, 1, 0.92))
+plt.tight_layout(rect=(0, 0.06, 1, 0.95))
 plt.savefig(sys.argv[1], dpi=130)
