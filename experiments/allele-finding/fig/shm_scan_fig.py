@@ -1,6 +1,8 @@
 # Figure: how uneven each read's mutations are along V, for each sample, from checks/shm_scan.py's per-read values (DUMP).
-# For each read: the fraction of the redraws (its sample, the same x) whose statistic is at least the read's (with +1 for the read itself). If the expected
-# rates explain the reads, that fraction is spread evenly between 0 and 1, so the fraction of reads below t is t (dashed line).
+# A shuffled copy of a read keeps its number of V mutations and puts them at random positions, each chosen with probability proportional to how often it is
+# mutated in the sample's reads of the same gene with a similar number of mutations (checks/shm_scan.py). For each read, t = the fraction of the shuffled
+# copies of the sample's reads with the same number of mutations that are at least as uneven as the read (+1 for the read itself). If the per-position
+# rates explain the reads, t is spread evenly between 0 and 1, so the fraction of reads with t or less is t (dashed line).
 # Greenwood's statistic (the rate going up and down along V); one panel per x range.
 # shm_scan_fig.py <outfname>
 import sys, json, collections, numpy, glob, os
@@ -45,14 +47,14 @@ for r, (st, stitle) in enumerate(STATS):
                 axes[r, c].plot(T, y, color=col, lw=w, label=name if gi == 0 else None)
     for c, (lo, hi) in enumerate(XR):
         ax = axes[r, c]
-        ax.plot(T, T, color='#a3a29b', ls='--', lw=1.2, label='if the expected rates explain the reads' if c == 0 else None)
+        ax.plot(T, T, color='#a3a29b', ls='--', lw=1.2, label='if the per-position rates explain the reads' if c == 0 else None)
         ax.set_xscale('log'); ax.set_yscale('log'); ax.set_xlim(1e-3, 1); ax.set_ylim(1e-3, 1)
-        ax.set_title('%s\nx = %d-%d' % (stitle, lo, hi) if c == 0 else 'x = %d-%d' % (lo, hi), fontsize=10, loc='left')
+        ax.set_title('reads with %d-%d V mutations' % (lo, hi), fontsize=10, loc='left')
         ax.spines['top'].set_visible(False); ax.spines['right'].set_visible(False); ax.grid(alpha=0.25, lw=0.5)
-        if r == len(STATS) - 1: ax.set_xlabel('t')
-        if c == 0: ax.set_ylabel('fraction of reads for which a fraction t or less\nof the redraws is as uneven as the read')
+        if r == len(STATS) - 1: ax.set_xlabel('t = fraction of shuffled copies at least as uneven as the read')
+        if c == 0: ax.set_ylabel('fraction of reads with this t or smaller')
 handles, labels = axes[0, 0].get_legend_handles_labels()
 fig.legend(handles, labels, loc='lower center', ncol=3, frameon=False, fontsize=10, bbox_to_anchor=(0.5, -0.01))
-fig.suptitle('How uneven each read\'s V mutations are, against redraws of the same read\'s mutations from the sample\'s rates at each position', fontsize=11, x=0.01, ha='left')
-plt.tight_layout(rect=(0, 0.1, 1, 0.95))
+fig.suptitle('How unevenly each read\'s V mutations are spread along V (Greenwood\'s statistic), against shuffled copies of the reads with the same number of mutations,\nplaced with the sample\'s mutation rate at each position', fontsize=11, x=0.01, ha='left')
+plt.tight_layout(rect=(0, 0.1, 1, 0.92))
 plt.savefig(sys.argv[1], dpi=130)
