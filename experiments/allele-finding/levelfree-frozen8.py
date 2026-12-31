@@ -560,11 +560,12 @@ def plot_stage1(template, tseq, s1, hx, flagged, nk, nreads, rtag, rtitle):  # s
                             alt_label='share rho = %.3f from x = %d, plus SHM, w = %.3g (a separate fit)' % (fo['rho'], fo['jstart'], fo['w1']))
 
 def sample_uids():  # every read, or the random subsample --subsample (the same one in the new-allele search, the link and the neighbour test)
-    uids = sorted(rec['reads'])
+    left_out = set(rec.get('even_filter', {}).get('left_out', []))  # reads checks/even_filter.py left out: drawn as if present, then dropped, so the subsample is the unfiltered one less those reads
+    uids = sorted(list(rec['reads']) + list(left_out))
     if args.subsample is not None and args.subsample < len(uids):
         numpy.random.seed(args.seed)
         uids = sorted(numpy.random.choice(uids, size=args.subsample, replace=False))
-    return uids
+    return [u for u in uids if u not in left_out]
 
 all_groups = []  # every group that reached the group test, for threshold scans
 uids = sample_uids()
