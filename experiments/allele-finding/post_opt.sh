@@ -25,7 +25,7 @@ python link.py $ol --proto-json $O/f8-sm-$T.json --default-dir $D --removal-dir 
 python i1v2.py $oi --proto-json $O/f8smlink-$T.json --removal-dir $O/allele-removal --outfname-i1 $O/f8i1-$T.json > $O/f8i1-$T.log 2>&1
 python3 -c "
 import json; d=json.load(open('$O/f8i1-$T.json'))
-d['i1_remove']=[X for X,r in d['i1_results'].items() if any(t['rho_up']<0.1 for t in r['tests'])]
+d['i1_remove']=[X for X,r in d['i1_results'].items() if any(t['rho_up']<0.1 and t['lr']<float('${I1_MAX_LR:-inf}') for t in r['tests'])]  # b = 0.1; \$I1_MAX_LR: also LR below it (the LR condition)
 json.dump(d, open('$O/f8i1-$T-t0.1.json','w'))"
 python score_e2e.py $R $P $O/f8-sm-$T.json $O/f8smlink-$T.json $O/f8i1-$T-t0.1.json > $O/score-$T.json || { rm -f $O/score-$T.json; echo "$O $T failed"; exit 1; }
 echo "$O $T done"

@@ -18,7 +18,7 @@ one() { O=$1; N=$2; R=$(python3 -c "import json;print(json.load(open('$O/score.j
   python i1v2.py $o $I1_OPTS --proto-json $O/f8smlink-$TAG$sfx.json --removal-dir $RM --outfname-i1 $O/f8i1-$TAG$sfx.json > $O/f8i1-$TAG$sfx.log 2>&1 || { echo $O $N i1 failed; return; }
   python3 -c "
 import json; d=json.load(open('$O/f8i1-$TAG$sfx.json'))
-d['i1_remove']=[X for X,r in d['i1_results'].items() if any(t['rho_up']<0.1 for t in r['tests'])]
+d['i1_remove']=[X for X,r in d['i1_results'].items() if any(t['rho_up']<0.1 and t['lr']<float('${I1_MAX_LR:-inf}') for t in r['tests'])]  # b = 0.1; \$I1_MAX_LR: also LR below it (the LR condition)
 json.dump(d, open('$O/f8i1-$TAG$sfx-t0.1.json','w'))"
   python score.py $R $O $O/f8smlink-$TAG$sfx.json $O/f8i1-$TAG$sfx-t0.1.json > $O/score-li-$TAG$sfx.json && echo $O $N done || echo $O $N score failed; }
 export -f one
