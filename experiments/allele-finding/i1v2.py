@@ -30,7 +30,10 @@ for g, gfo in proto['genes'].items():
 reads_by_gene = collections.defaultdict(list)  # gene -> [(read's base at each observed mutated position, positions where it isn't observed, its mutations there)]
 all_reads = load_reads(sample_uids())  # the new-allele search's reads (its --subsample, if set)
 if args.pooled_h:
-    if proto_pooled_h and 'pooled_h' in proto:  # the new-allele search's own pooled h(x) (two passes, reads against their closest allele), passed on by the link
+    covers = proto_pooled_h and 'pooled_h' in proto and (args.max_n_mutes or numpy.inf) <= (proto.get('pooled_h_max_n_mutes', 23) or numpy.inf)  # its h(x) is measured only on reads up to its own cap (None: no cap; 23 in every search run before it was recorded)
+    if proto_pooled_h and not covers:
+        print('  the new-allele search\'s pooled h(x) comes from reads with fewer mutations than these (its --max-n-mutes is lower): measuring it here instead')
+    if covers:  # the new-allele search's own pooled h(x) (two passes, reads against their closest allele), passed on by the link
         POOLED_H.update({k : numpy.array(v) for k, v in proto['pooled_h'].items()})
     else:  # one pass, on the reads as assigned
         set_pooled_h(all_reads)

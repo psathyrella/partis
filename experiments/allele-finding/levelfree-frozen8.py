@@ -26,6 +26,7 @@ parser.add_argument('--min-lr-candidate', type=float, default=10., help='single-
 parser.add_argument('--min-count', type=int, default=5, help='skip (p, b) carried by fewer reads than this')
 parser.add_argument('--max-snps', type=int, default=8)
 parser.add_argument('--n-rounds', type=int, default=2)
+parser.add_argument('--keep-snp-changes', action='store_true', help='keep an allele found in round 2 that changes one of the SNPs of the new allele it was found on (its sequence already has the change), instead of discarding it')
 parser.add_argument('--max-n-mutes', type=int, help='if set, ignore reads with more mutations than this (main uses 23)')
 parser.add_argument('--only-chosen', action='store_true', help='use only clone-collapse representatives (main\'s read set)')
 parser.add_argument('--keep-clone-reads', action='store_true', help='(I10 a) instead of --only-chosen: use every read in the collapse\'s groups (afrec \'groups\'); within each group, in order of fewest mutations, a read is not observed at any position mutated in an earlier read of the group (left out of the counts there, for every base), and keeps its full mutation count')
@@ -178,7 +179,8 @@ def set_pooled_h(reads_by_gene):
         if len(rl) == 0:
             continue
         _, N_all, hx = raw_h(rl, xmax, L=len(glseqs[key.split('|')[0]]))
-        hsum += N_all[:-1] * hx; nsum += N_all[:-1]
+        hw = h_weights(N_all)
+        hsum += hw * hx; nsum += hw
     POOLED_H.update({'h' : hsum / numpy.maximum(nsum, 1), 'n' : nsum})
 
 def pooled_for(xmax):  # pooled h(x) and its read counts on 0..xmax, extended with the last value past the pooled maximum
@@ -189,7 +191,7 @@ def pooled_for(xmax):  # pooled h(x) and its read counts on 0..xmax, extended wi
 
 def stage1(reads, xmax, tseq=None):  # reads: list of (n, frozenset of (p, b)); returns {(p, b) : info}, and the shared shape h(x)
     nk, N_all, hx = raw_h(reads, xmax, L=None if tseq is None else len(tseq))
-    hx_raw, hweights = hx.copy(), N_all[:-1]
+    hx_raw, hweights = hx.copy(), h_weights(N_all)
     if args.pooled_h and len(POOLED_H) > 0:  # empty during --pooled-h's first pass, which uses each template's own h(x)
         hx, hweights = pooled_for(xmax)
         hx_raw = hx.copy()
@@ -198,6 +200,12 @@ def stage1(reads, xmax, tseq=None):  # reads: list of (n, frozenset of (p, b)); 
     if args.plotdir is not None:
         PLOT_STASH.update({'hx_raw' : hx_raw, 'N_all' : N_all[:-1], 'nk' : nk})
     return stage1_rest(nk, hx, tseq)
+
+def h_weights(N_all):  # reads at each x that count toward h(x) (in pooling and smoothing): with --drop-top-bins none at an x where no read has x + 1 mutations, since raw_h() sets h(x) = 0 there
+    w = N_all[:-1].copy()
+    if args.drop_top_bins:
+        w[N_all[1:] == 0] = 0.
+    return w
 
 def raw_h(reads, xmax, L=None):  # L: the template's length, so that h(x) is the mean over all its (position, base) pairs. per-(position, base) read and carrier counts at each x, reads at each total count, and the measured shared shape h(x)
     ns = numpy.array([n for n, _ in reads])
@@ -516,9 +524,14 @@ def call_alleles(template, tseq, reads, depth=0):
             if not keep_na:  # within this new allele's reads, the template test says this allele itself is absent: its reads are all from the sub-alleles
                 na['drop'] = True
             Spos = set(p for p, _ in Sset)
-            sub = [s for s in sub if not any(p in Spos for p, _ in s['snps'])]  # a sub-allele that changes one of S's positions is a partial of the template, not a new allele
-            for s in sub:
-                s['snps'] = sorted(set(s['snps']) | Sset)
+            if args.keep_snp_changes:  # a sub-allele may change one of S's bases (to the template's, or a third): its snps relative to the template come from its sequence
+                for s in sub:
+                    s['snps'] = [(p, b) for p, b in enumerate(s['seq']) if b != tseq[p]]
+                sub = [s for s in sub if len(s['snps']) > 0]
+            else:
+                sub = [s for s in sub if not any(p in Spos for p, _ in s['snps'])]  # a sub-allele that changes one of S's positions is a partial of the template, not a new allele
+                for s in sub:
+                    s['snps'] = sorted(set(s['snps']) | Sset)
             extra += sub
         if keep_template:
             sub, _ = call_alleles(template, tseq, t_reads, depth=depth + 1)
@@ -632,6 +645,7 @@ if args.pooled_h:  # first pass with each template's own h(x), only to find the 
 result = {'genes' : {}, 'groups' : all_groups, 'n_reads' : len(uids)}
 if len(POOLED_H) > 0:  # the pooled h(x) the fits used, so the link and the neighbour test can use the same one (--proto-pooled-h there)
     result['pooled_h'] = {k : [float(x) for x in v] for k, v in POOLED_H.items()}
+    result['pooled_h_max_n_mutes'] = args.max_n_mutes  # the cap on the reads it was measured from
 if args.rho_floor_quantile is not None:  # first pass: single-position test on every gene, for the sample's background distribution of rho
     all_rho = []
     for gene in sorted(reads_by_gene):
