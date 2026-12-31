@@ -41,7 +41,6 @@ parser.add_argument('--saturating-null', action='store_true', help='null rate c 
 parser.add_argument('--smooth-h', action='store_true', help='replace the shared shape h(x) with its weighted isotonic (non-decreasing) fit, weights = reads at each x: h(x) is noisy where few reads have that many mutations')
 parser.add_argument('--stage3-refit', action='store_true', help='group test: refit one multiplier on the group\'s SHM rates separately under the null and the alternative, instead of using the rates fitted in the single-position test with rho free')
 parser.add_argument('--outfname')
-parser.add_argument('--allele-shm', action='store_true', help='group test, link and neighbour test: the allele\'s share at x is rho * (1 - 3 h(x))^|S|, allowing for SHM changing its own bases (otherwise its reads are assumed to keep all of them, which underestimates rho at high mutation)')
 parser.add_argument('--drop-top-bins', action='store_true', help='in every fit, leave out reads at an x where no read could carry all of the tested bases (no read in the fit has x + (number of tested bases) mutations): those bins hold only non-carriers, which biases every fit at the highest x')
 parser.add_argument('--weight-carriers', action='store_true', help='grouping and --consensus-extend count each carrier with its probability of carrying the base(s) from the allele rather than SHM (from the single-position test / group test fit at the read\'s x), instead of counting every carrier as 1, so that reads with many mutations, which carry hot-spot bases by SHM, don\'t swamp the allele\'s own reads')
 parser.add_argument('--groups-all', action='store_true', help='with --keep-clone-reads: use the recording\'s collapse groups of every read (\'groups_all\', in afrec-g.json), including reads with more than 23 mutations, so that --max-n-mutes above 23 has reads to add')
@@ -337,11 +336,6 @@ def group_positions(flagged, reads, s1=None, hx=None):  # greedy: link two (p, b
             groups.append([pb])
     return groups
 
-def keep_prob(hx, n_bases):  # --allele-shm: chance that SHM changed none of an allele's n_bases bases at each x (a position mutates with probability about 3 h(x)); otherwise 1
-    if not args.allele_shm:
-        return numpy.ones(len(hx))
-    return numpy.clip(1 - 3 * numpy.asarray(hx), 0., 1.) ** n_bases
-
 def stage3(S, reads, xmax, s1, hx):  # joint fit for group S
     Sset = set(S)
     Spos = set(p for p, _ in S)
@@ -362,9 +356,8 @@ def stage3(S, reads, xmax, s1, hx):  # joint fit for group S
             c = s1[pb]['c1']
             p *= c * (1 - numpy.exp(-lam * s1[pb]['w1'] * hx / c))
         return p
-    q = keep_prob(hx, len(S))
     def nll_model(rho, lam):
-        return nll(rho * q + (1 - rho) * shm_part(lam), n, k)
+        return nll(rho + (1 - rho) * shm_part(lam), n, k)
     if args.stage3_null_w0:  # null: each position at its SHM-only rate w0; alternative as before
         p_null = numpy.ones(xmax + 1)
         for pb in S:
@@ -382,7 +375,7 @@ def stage3(S, reads, xmax, s1, hx):  # joint fit for group S
         l0 = nll_model(0., 1.)
         r = minimize_scalar(lambda rho: nll_model(rho, 1.), bounds=(0., 1.), method='bounded')
     rho, l1 = r.x, min(r.fun, l0)
-    curves = {'n' : n, 'k' : k, 'p0' : p_null if args.stage3_null_w0 else shm_part(1.), 'p1' : rho * q + (1 - rho) * shm_part(1.)} if args.plotdir is not None else {}
+    curves = {'n' : n, 'k' : k, 'p0' : p_null if args.stage3_null_w0 else shm_part(1.), 'p1' : rho + (1 - rho) * shm_part(1.)} if args.plotdir is not None else {}
     n_with_none = sum(1 for _, m in reads if len(Sset & m) == 0)
     x0_ok = True
     if n[0] * rho >= 10:  # one-sided binomial: is k(0) consistent with share rho at x = 0? reject if below half of rho at the 1e-3 level

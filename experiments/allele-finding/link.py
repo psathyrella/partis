@@ -51,9 +51,8 @@ def stage3_w0(S, reads, xmax, s1, hx):  # as stage3, but the null uses each posi
         p0 *= 1 - numpy.exp(-s1[pb].get('w0', s1[pb]['w1']) * hx)
         p1 *= 1 - numpy.exp(-s1[pb]['w1'] * hx)
     l0 = nll(p0, n, k)
-    q = keep_prob(hx, len(S))
-    r = minimize_scalar(lambda rho: nll(rho * q + (1 - rho) * p1, n, k), bounds=(0., 1.), method='bounded')
-    return {'rho' : r.x, 'lr' : 2 * (l0 - min(r.fun, l0)), 'n_all' : int(k.sum()), 'n' : n, 'k' : k, 'p0' : p0, 'p1' : r.x * q + (1 - r.x) * p1}
+    r = minimize_scalar(lambda rho: nll(rho + (1 - rho) * p1, n, k), bounds=(0., 1.), method='bounded')
+    return {'rho' : r.x, 'lr' : 2 * (l0 - min(r.fun, l0)), 'n_all' : int(k.sum()), 'n' : n, 'k' : k, 'p0' : p0, 'p1' : r.x + (1 - r.x) * p1}
 tests = []
 best = {}  # removed allele -> accepted test
 MIN_CARRY = 10  # reads with all of S
