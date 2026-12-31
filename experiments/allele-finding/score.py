@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # score main's calls (from afrec.json) and the prototype's (levelfree.py output) against the simulated V set, by sequence over
-# [5' exclusion, length - max(3, 3' exclusion)) of the template: score.py <run dir> <replay dir> [<proto json> ...]
+# [5' exclusion, length - max(3, 3' exclusion)) of the template (exclusions from afrec.json, or $SCORE_AFREC): score.py <run dir> <replay dir> [<proto json> ...]
 from __future__ import print_function
 import sys, json
 sys.path.insert(0, '/tmp/dralph/wt-af')
@@ -11,7 +11,7 @@ protos = sys.argv[3:]
 sim = glutils.read_glfo(rdir + '/germlines/simulation', 'igh')['seqs']['v']
 import os
 inf = glutils.read_glfo(rdir + '/germlines/inference' if os.path.isdir(rdir + '/germlines/inference/igh') else '/tmp/dralph/wt-af/data/germlines/human', 'igh')['seqs']['v']  # runs with --inf-full-default-set have no inference dir
-rec = json.load(open(pdir + '/afrec.json'))
+rec = json.load(open(os.environ.get('SCORE_AFREC', pdir + '/afrec.json')))  # $SCORE_AFREC: another recording of the same run (e.g. the af1-rec one, for the same scoring window as earlier runs)
 
 def window(gene):
     ex = rec['counts'].get(gene, {}).get('n_bases_to_exclude', {'5p' : 0, '3p' : 0})

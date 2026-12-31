@@ -49,7 +49,8 @@ parser.add_argument('--stage3-null-w0', action='store_true', help='group test: t
 parser.add_argument('--pooled-h', action='store_true', help='measure the shared SHM shape h(x) once from every gene\'s reads (each gene\'s h(x) weighted by its reads at each x), instead of from each template\'s own reads; each (position, base) keeps its own w')
 parser.add_argument('--max-w', type=float, help='upper limit on w, each (position, base)\'s SHM rate relative to h(x), in every fit (single-position test, group test, template test, and the link and the neighbour test, which use these fits); without it w is searched up to e^6 = 403 in the single-position test and e^10 in the template test')
 parser.add_argument('--spans', choices=['mask', 'quantile', 'cap'], help='(P17; needs --keep-clone-reads and an afrec.json with \'spans\') which positions of each read count, from every read\'s V span: mask: each read is observed only inside its own span less --span-margin at each end, and no read is dropped; quantile: main\'s way, each gene leaves out the 5\' and 3\' deletion lengths that cover --span-quantile of its reads, drops reads with longer deletions, and is left out if fewer than 150 positions remain; cap: as quantile at 0.99, with each exclusion at most --span-cap')
-parser.add_argument('--span-margin', type=int, default=0, help='--spans mask: positions left out inside each end of each read\'s span')
+parser.add_argument('--span-margin', type=int, default=0, help='--spans mask: positions left out inside the 5\' end of each read\'s span (and inside the 3\' end, unless --span-margin-3p is set)')
+parser.add_argument('--span-margin-3p', type=int, help='--spans mask: positions left out inside the 3\' end of each read\'s span (default: --span-margin)')
 parser.add_argument('--span-quantile', type=float, default=0.99, help='--spans quantile')
 parser.add_argument('--span-cap', type=int, default=15, help='--spans cap')
 parser.add_argument('--plotdir', help='if set, write plots of every step (h(x), single-position test, group test, template test, clone collapse) and an index.html here')
@@ -90,7 +91,7 @@ def span_records():  # (P17, --spans) uid -> (gene, n, observed mutations, unobs
     for u, (g, st, en, muts, amb) in sp.items():
         L = len(glseqs[g])
         if args.spans == 'mask':
-            lo, hi = st + args.span_margin, en - args.span_margin
+            lo, hi = st + args.span_margin, en - (args.span_margin if args.span_margin_3p is None else args.span_margin_3p)
         else:
             if excl[g] is None or st > excl[g][0] or L - en > excl[g][1]:
                 out[u] = None; continue
