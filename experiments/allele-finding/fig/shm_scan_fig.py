@@ -44,7 +44,7 @@ for r in range(2):
         ax.hist(numpy.clip(allsh[i], BINS[0], BINS[-1]), bins=BINS, density=True, color='#d6d5cf', zorder=0, label='shuffled copies (all samples)')
         if r == 0: ax.set_yscale('log'); ax.set_ylim(1e-4, 3)
         ax.set_title('reads with %d-%d V mutations%s' % (lo, hi, ', log scale' if r == 0 else ', linear scale'), fontsize=10, loc='left')
-        ax.set_xlabel('log2(read / median of shuffled copies)')
+        ax.set_xlabel('log2(read\'s Greenwood statistic / median Greenwood statistic\nof shuffled copies with the same number of mutations)')
         ax.spines['top'].set_visible(False); ax.spines['right'].set_visible(False); ax.grid(alpha=0.25, lw=0.5)
     axes[r, 0].set_ylabel('reads (density)')
 handles, labels = axes[0, 0].get_legend_handles_labels()
