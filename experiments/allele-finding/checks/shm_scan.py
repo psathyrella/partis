@@ -7,6 +7,7 @@
 # Null: the same read's x mutations redrawn from w without replacement, 20 times. A read is flagged when its statistic is above the 99th percentile of the
 # redraws pooled over its sample and x bin, so about 1% are flagged when w explains the reads.
 # Part 2: carriers of each of the prototype's new alleles (reads of the template with all its SNPs), flagged fraction, with and without the SNPs themselves.
+# $STAT chimera: partis's chimera statistic (utils.get_chimera_max_abs_diff, chunks of 75), with the same redraws as its null. $DUMP: see below.
 # $STAT: greenwood (default): Greenwood's statistic, the sum of squared gaps between successive mutations with positions on the expected-rate scale (cum),
 # for a rate that goes up and down along V; scan: the scan statistic above, for one stretch with a higher rate than the rest.
 # shm_scan.py <label> [<afrec-g.json> <calls json> <simulation germline dir or ->] ...  (one row per label)
@@ -39,9 +40,16 @@ def greenwood(q, cum, x):  # positions mapped to the expected-rate scale (the mi
     u = numpy.sort((lo + cum[q]) / 2)
     d = numpy.diff(numpy.concatenate([[0.], u, [1.]]))
     return float(numpy.sum(d * d))
-STATS = {'greenwood' : greenwood, 'scan' : scan}
+def chimera(q, cum, x, L=None, chunk=75):  # partis's utils.get_chimera_max_abs_diff() on the read's V positions: the largest |mutation rate in the 75 bases before i - in the 75 after|, over i (no expected rates)
+    m = numpy.zeros(L); m[numpy.asarray(q, dtype=int)] = 1
+    c = numpy.concatenate([[0.], numpy.cumsum(m)])
+    i = numpy.arange(chunk, L - chunk)
+    if len(i) == 0: return 0.
+    return float(numpy.max(numpy.abs((c[i] - c[i - chunk]) - (c[i + chunk] - c[i])) / chunk))
+STATS = {'greenwood' : greenwood, 'scan' : scan, 'chimera' : chimera}
 STAT = os.environ.get('STAT', 'greenwood')
-stat = STATS[STAT]
+stat0 = STATS[STAT]
+DUMP = os.environ.get('DUMP')  # write each read's x and statistic, and the redraws', to <DUMP>-<label>.json
 default = glutils.read_glfo('/tmp/dralph/wt-af/data/germlines/human', 'igh')['seqs']['v']
 dkeys = set(s[:-12] for s in default.values())
 def calls(cfn, simdir):  # [(template, snps, truth)] of the final new alleles, as real2/compare.py takes them
@@ -65,7 +73,7 @@ print('Part 1: fraction of reads flagged (statistic above the 99th percentile of
 print('| sample | ' + ' | '.join('x %d-%d' % b for b in XB) + ' |')
 P2 = []
 for lab, trip in samples.items():
-    obs = collections.defaultdict(list); nul = collections.defaultdict(list); car = []
+    obs = collections.defaultdict(list); nul = collections.defaultdict(list); car = []; dobs = []; dnul = []
     for fn, cfn, simdir in trip:
         rec = json.load(open(fn)); reads = rec['reads']
         use = [min((u for u in g if u in reads), key=lambda q: (reads[q][1], q)) for g in rec['groups_all'] if any(u in reads for u in g)]
@@ -81,6 +89,7 @@ for lab, trip in samples.items():
             if len(c) == 0: continue  # no read of the gene has a mutation
             allele = set(p for p, v in c.items() if v > 0.3 * len(rl))
             L = max(c) + 1
+            stat = (lambda q, cum, x: chimera(q, cum, x, L=L)) if STAT == 'chimera' else stat0
             call = cl.get(gene, [])
             byb = collections.defaultdict(list)
             for u, ms in rl:
@@ -102,8 +111,9 @@ for lab, trip in samples.items():
                     s = stat(ps, cum, x)
                     is_car = [(snps, tr) for snps, tr in call if set(snps) <= ms]
                     if rng.random() < KEEP:
-                        obs[b].append(s)
-                        for _ in range(NDRAW): nul[b].append(stat(sorted(rng.choice(L, size=x, replace=False, p=pw)), cum, x))
+                        obs[b].append(s); dobs.append((x, s))
+                        for _ in range(NDRAW):
+                            sn = stat(sorted(rng.choice(L, size=x, replace=False, p=pw)), cum, x); nul[b].append(sn); dnul.append((x, sn))
                     for snps, tr in is_car:
                         ps2 = [p for p in ps if p not in set(sp for sp, _ in snps)]
                         s2 = stat(ps2, cum, len(ps2)) if len(ps2) >= 2 else 0.
@@ -114,6 +124,10 @@ for lab, trip in samples.items():
         if len(obs[b]) < 50 or b not in thr: cells.append('-'); continue
         cells.append('%.3f (%d)' % (numpy.mean(numpy.array(obs[b]) > thr[b]), len(obs[b])))
     print('| %s | %s |' % (lab, ' | '.join(cells))); sys.stdout.flush()
+    if STAT == 'chimera':
+        print('   chimera-plot.py\'s cutoff (0.3), reads above it: %s' % ' '.join('%.4f' % numpy.mean(numpy.array(obs[b]) > 0.3) if len(obs[b]) >= 50 else '-' for b in range(len(XB))))
+    if DUMP:
+        json.dump({'obs' : dobs, 'null' : dnul}, open('%s-%s.json' % (DUMP, lab), 'w'))
     per = collections.defaultdict(lambda: [0, 0, 0, 0])  # (dir, gene, snps, truth) -> carriers, flagged, carriers with >= 2 other mutations, flagged without SNPs
     for gene, snps, tr, b, s, b2, s2, d in car:
         r = per[(d, gene, snps, tr)]

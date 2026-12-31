@@ -91,7 +91,7 @@ def group_panel(ax, gene, S, title, min_n=10):
 S3 = [(1, 'T'), (48, 'A'), (199, 'T')]
 assert any(sorted(tuple(pb) for pb in a['snps']) == S3 for a in f8['genes']['IGHV1-58*02']['new'])
 s3 = group_panel(ax_e, 'IGHV1-58*02', S3, 'E. Group test: all three SNPs of the same allele\n(IGHV1-58*02+1T.48A.199T)')
-ax_e.text(0.03, 0.97, 'x leaves out all three SNPs, so the allele\'s reads with no SHM\nare at x = 0, along with the template\'s.  No x has mostly the\nallele\'s reads, and rho applies at every x: rho = %.2f (LR %.0f).' % (s3['rho'], s3['lr']), transform=ax_e.transAxes, va='top', fontsize=9)
+ax_e.text(0.03, 0.97, 'x leaves out all three SNPs, so the allele\'s reads with no SHM\nare at x = 0, along with the template\'s, and rho applies at\nevery x: rho = %.2f (LR %.0f).' % (s3['rho'], s3['lr']), transform=ax_e.transAxes, va='top', fontsize=9)
 for ax in fig.axes:
     ax.spines['top'].set_visible(False); ax.spines['right'].set_visible(False); ax.grid(alpha=0.25, lw=0.5)
 plt.tight_layout()
