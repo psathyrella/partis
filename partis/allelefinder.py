@@ -92,8 +92,9 @@ class AlleleFinder(object):
         self.n_big_del_skipped = {s : {} for s in self.n_bases_to_exclude}
 
         self.n_fits = 0
-        self.record = {'positions' : [], 'candidates' : [], 'calls' : [], 'counts' : {}, 'reads' : {}, 'chosen' : [], 'groups' : [], 'naive' : {}, 'groups_all' : []}  # EXPERIMENT: written to $PARTIS_AF_RECORD if set ('groups': collapse's clone groups; 'naive': each used read's sw naive seq and cdr3 length; 'groups_all': groups of every read, including those with more than n_max_mutations, recorded only, with vsearch collapse)
+        self.record = {'positions' : [], 'candidates' : [], 'calls' : [], 'counts' : {}, 'reads' : {}, 'chosen' : [], 'groups' : [], 'naive' : {}, 'groups_all' : [], 'spans' : {}, 'groups_span' : []}  # EXPERIMENT: written to $PARTIS_AF_RECORD if set ('spans' and 'groups_span': see record_span(); 'groups': collapse's clone groups; 'naive': each used read's sw naive seq and cdr3 length; 'groups_all': groups of every read, including those with more than n_max_mutations, recorded only, with vsearch collapse)
         self.record_highmut = set()  # EXPERIMENT: reads skipped only for having more than n_max_mutations
+        self.record_spanonly = set()  # EXPERIMENT (P17): reads skipped for a deletion longer than the exclusion, or for a gene whose reads are too short
 
         self.default_initial_glfo = None
         if self.args.default_initial_germline_dir is not None:  # if this is set, we want to take any new allele names from this directory's glfo if they're in there
@@ -293,10 +294,23 @@ class AlleleFinder(object):
             self.record['reads'][info['unique_ids'][0]] = [gene, n_mutes, [[p, query_seq[p - self.n_bases_to_exclude['5p'][gene]]] for p in sorted(muted_positions)]]
 
     # ----------------------------------------------------------------------------------------
+    def record_span(self, uid, info):  # EXPERIMENT (P17): every read's V span (first and one past the last aligned germline position) and its mutations over the whole span, before any exclusion, as [gene, start, end, [[position, base], ...], [positions with an ambiguous base]]
+        gene = info[self.region + '_gene']
+        gl, qr = info[self.region + '_gl_seq'], info[self.region + '_qr_seqs'][0]
+        d5 = info[self.region + '_5p_del']
+        muts = [[i + d5, q] for i, (g, q) in enumerate(zip(gl, qr)) if q != g and q not in utils.all_ambiguous_bases]
+        ambig = [i + d5 for i, q in enumerate(qr) if q in utils.all_ambiguous_bases]
+        self.record['spans'][uid] = [gene, d5, d5 + len(gl), muts, ambig]
+
+    # ----------------------------------------------------------------------------------------
     def skip_query(self, uid, info):  # and fill self.seq_info
         gene = info[self.region + '_gene']
+        if os.getenv('PARTIS_AF_RECORD') is not None:  # EXPERIMENT (P17)
+            self.record_span(uid, info)
 
         if gene in self.genes_to_exclude:
+            if os.getenv('PARTIS_AF_RECORD') is not None:  # EXPERIMENT (P17)
+                self.record_spanonly.add(uid)
             return True
 
         if gene not in self.counts:
@@ -305,6 +319,8 @@ class AlleleFinder(object):
         for side in self.n_bases_to_exclude:  # NOTE this is important, because if there is a snp to the right of the cysteine, all the sequences in which it is removed by the v_3p deletion will be shifted one bin leftward, screwing everything up (same goes now that we're doing the same thing on the left side)
             if info[self.region + '_' + side + '_del'] > self.n_bases_to_exclude[side][gene]:
                 self.n_big_del_skipped[side][gene] += 1
+                if os.getenv('PARTIS_AF_RECORD') is not None:  # EXPERIMENT (P17)
+                    self.record_spanonly.add(uid)
                 return True  # if you continue with the loop, the counters will be off
 
         self.get_seqs_for_query(info, gene)
@@ -1072,6 +1088,10 @@ class AlleleFinder(object):
         if os.getenv('PARTIS_AF_RECORD') is not None and os.getenv('PARTIS_AF_COLLAPSE') == 'vsearch' and len(queries_to_use) > 0:  # EXPERIMENT: genes whose reads all have more than n_max_mutations
             for gene in sorted(set(keyfunc(q) for q in self.record_highmut) - set(keyfunc(q) for q in queries_to_use)):
                 self.record['groups_all'] += self.vsearch_clusters(swfo, [q for q in self.record_highmut if keyfunc(q) == gene], queries_to_use)
+        if os.getenv('PARTIS_AF_RECORD') is not None and os.getenv('PARTIS_AF_COLLAPSE') == 'vsearch':  # EXPERIMENT (P17): collapse groups of every read in 'spans' (groups_all's reads plus those skipped for long deletions or too-short genes)
+            spanq = sorted(set(queries_to_use) | self.record_highmut | self.record_spanonly)
+            for gene, gq in itertools.groupby(sorted(spanq, key=keyfunc), key=keyfunc):
+                self.record['groups_span'] += self.vsearch_clusters(swfo, list(gq), spanq)
         if debug:
             print('    %d seqs chosen to represent %d clones with %d total seqs' % (sum(self.n_clonal_representatives.values()), n_total_clusters, len(queries_to_use)))
 
