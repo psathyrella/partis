@@ -78,6 +78,7 @@ for lab, trip in samples.items():
         for gene, rl in bygene.items():
             if len(rl) < 100: continue
             c = collections.Counter(p for _, ms in rl for p, _ in ms)
+            if len(c) == 0: continue  # no read of the gene has a mutation
             allele = set(p for p, v in c.items() if v > 0.3 * len(rl))
             L = max(c) + 1
             call = cl.get(gene, [])
