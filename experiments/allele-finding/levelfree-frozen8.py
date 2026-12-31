@@ -96,6 +96,7 @@ def isotonic(y, w):  # weighted pool-adjacent-violators: the non-decreasing fit 
     return numpy.array([v for v, _, l in blocks for _ in range(l)])
 
 def bin_counts(xs, ys, xmax):
+    xs = numpy.asarray(xs, dtype=int)  # an empty list would otherwise be float
     n = numpy.bincount(xs, minlength=xmax + 1).astype(float)
     k = numpy.bincount(xs, weights=ys, minlength=xmax + 1).astype(float)
     return n, k
@@ -403,8 +404,8 @@ def template_test(allS, reads, xmax, hx):  # is the template present? reads carr
         r1 = minimize(f1, [rho_start, r0.x], bounds=[(0., 1.), (-20, LW_MAX)], method='L-BFGS-B')
         if best is None or r1.fun < best.fun:
             best = r1
-    curves = {'n' : n, 'k' : k, 'p0' : pnull(math.exp(r0.x)), 'p1' : best.x[0] + (1 - best.x[0]) * pnull(math.exp(best.x[1]))} if args.plotdir is not None else {}
-    return dict({'rho' : best.x[0], 'lr' : 2 * (r0.fun - min(best.fun, r0.fun)), 'n_none' : int(k.sum()), 'w0' : math.exp(r0.x), 'w1' : math.exp(best.x[1])}, **curves)  # w0, w1: the w of each fit (fitted separately)
+    curves = {'k' : k, 'p0' : pnull(math.exp(r0.x)), 'p1' : best.x[0] + (1 - best.x[0]) * pnull(math.exp(best.x[1]))} if args.plotdir is not None else {}
+    return dict({'n' : n, 'rho' : best.x[0], 'lr' : 2 * (r0.fun - min(best.fun, r0.fun)), 'n_none' : int(k.sum()), 'w0' : math.exp(r0.x), 'w1' : math.exp(best.x[1])}, **curves)  # w0, w1: the w of each fit (fitted separately)
 
 def call_alleles(template, tseq, reads, depth=0):
     xmax = max(n for n, _ in reads) if len(reads) > 0 else 0
@@ -479,7 +480,7 @@ def call_alleles(template, tseq, reads, depth=0):
     if len(new_alleles) > 0:
         allS = set(pb for na in new_alleles for pb in na['snps'])
         tt = template_test(allS, reads, xmax, hx)
-        keep_template = tt['rho'] >= args.min_rho and tt['lr'] >= args.min_lr
+        keep_template = tt['n'].sum() == 0 or (tt['rho'] >= args.min_rho and tt['lr'] >= args.min_lr)  # no usable reads (--drop-top-bins leaves none when no read has x + N mutations): no evidence against the template, so keep it
         if args.plotdir is not None:
             protoplots.fit_plot(args.plotdir, protoplots.sanitize(template), rtag + 'template-test', template,
                                 '%s: ' % template + rtitle + 'template test (%d reads have none of the new alleles\' bases)' % tt['n_none'], tt['n'], tt['k'], tt['p0'], tt['p1'],
