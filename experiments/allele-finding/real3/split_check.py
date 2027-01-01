@@ -3,6 +3,8 @@
 # the largest combination suggest one clonal family split across collapse groups. split_check.py
 import sys, os, glob, json, csv, collections, numpy
 csv.field_size_limit(10**8)
+sys.path.insert(0, '/tmp/dralph/wt-af'); from partis import glutils as _glu
+dkeys = set(x[:-12] for x in _glu.read_glfo('/tmp/dralph/wt-af/data/germlines/human', 'igh')['seqs']['v'].values())  # new alleles only: sequence not in the default set
 B = '/fh/fast/matsen_e/dralph/partis-germline-inference/real3'; lo = 50; study = 'rodriguez-primer'; TAG = 'm4evr'
 gen = collections.defaultdict(set)
 for fn in glob.glob(B + '/rodriguez-genomic/vdjb-csv/*.csv'):
@@ -20,7 +22,7 @@ for O in sorted(glob.glob('%s/%s/*' % (B, study))):
     for u, (g, st, en, muts, amb) in rec['spans'].items(): bygene[g].append((u, st, en, set(tuple(m) for m in muts)))
     for g, gfo in pr['genes'].items():
         for na in gfo['new']:
-            if na.get('relinked') in pr.get('i1_remove', []): continue
+            if na.get('relinked') in pr.get('i1_remove', []) or na['seq'][:-12] in dkeys: continue
             d = min(dist(na['seq'], x) for x in gen[s]); cls = 'right' if d == 0 else 'wrong' if d <= 8 else 'unjudged'
             S = [tuple(p) for p in na['snps']]
             car = [u for u, st, en, m in bygene[na['template']] if all(st <= p < en for p, _ in S) and all(sb in m for sb in S) and u in jc]

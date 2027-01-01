@@ -3,6 +3,7 @@
 import sys, os, glob, json, csv, collections
 sys.path.insert(0, '/tmp/dralph/wt-af'); from partis import glutils
 csv.field_size_limit(10**8)
+dkeys = set(x[:-12] for x in glutils.read_glfo('/tmp/dralph/wt-af/data/germlines/human', 'igh')['seqs']['v'].values())  # new alleles only: sequence not in the default set
 B = '/fh/fast/matsen_e/dralph/partis-germline-inference/real3'; lo = 50
 gen = collections.defaultdict(set)
 for fn in glob.glob(B + '/rodriguez-genomic/vdjb-csv/*.csv'):
@@ -10,8 +11,6 @@ for fn in glob.glob(B + '/rodriguez-genomic/vdjb-csv/*.csv'):
         if r['gene'].startswith('IGHV') and r['V-REGION']: gen[r['subject']].add(r['V-REGION'].upper())
 def dist(a, b):
     n = min(len(a), len(b)) - 12; return sum(x != y for x, y in zip(a[lo:n], b[lo:n]))
-sys.path.insert(0, B + '/../../../../../../tmp/dralph/alrm/af/real3')
-exec(open('/tmp/dralph/alrm/af/real3/genomic_score.py').read().split('studies = ')[0].split('def final_sets')[1].join(['def final_sets', '']) if False else '')
 c = collections.Counter(); ex = []
 for O in sorted(glob.glob(B + '/rodriguez-primer/*')):
     s = os.path.basename(O)
@@ -24,6 +23,7 @@ for O in sorted(glob.glob(B + '/rodriguez-primer/*')):
     news = [(g, na) for g, gfo in pr['genes'].items() for na in gfo['new'] if na.get('relinked') not in pr.get('i1_remove', [])]
     for g, na in news: final[g + '+new'] = na['seq']
     for g, na in news:
+        if na['seq'][:-12] in dkeys: continue
         G = min(gen[s], key=lambda x: dist(na['seq'], x)); d = dist(na['seq'], G)
         if d == 0 or d > 8: continue
         tseq = removal.get(na['template']) or removal.get(g)

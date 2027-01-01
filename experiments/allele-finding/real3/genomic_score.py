@@ -18,6 +18,7 @@ for fn in glob.glob(B + '/rodriguez-genomic/vdjb-csv/*.csv'):
     for r in csv.DictReader(open(fn)):
         if r['gene'].startswith('IGHV') and r['V-REGION']: gen[r['subject']].add(r['V-REGION'].upper())
 default = glutils.read_glfo('/tmp/dralph/wt-af/data/germlines/human', 'igh')['seqs']['v']
+dkeys = set(x[:-12] for x in default.values())  # a new allele: a final-set allele whose sequence (less its last 12 bases) isn't in the default set
 def dist(a, b, lo):
     n = min(len(a), len(b)) - 12
     return sum(x != y for x, y in zip(a[lo:n], b[lo:n]))
@@ -65,12 +66,13 @@ for study in studies:
                 cls = 'right' if d == 0 else 'wrong' if d <= MAXD else 'unjudged'
                 if BYGENE and cls == 'wrong' and gname(name) not in GG: cls = 'unjudged'
                 tot[meth][cls] += 1
-                if '+' in name: newinfo[meth][cls] += 1
+                if x[:-12] not in dkeys: newinfo[meth][cls] += 1
+                elif '+' in name: newinfo[meth]['readded'] += 1  # added by allele finding, with a default-set sequence
             tot[meth]['missing'] += sum(1 for g in expressed if not any(dist(g, x, lo) == 0 for x in st.values()))
             tot[meth]['expressed'] += len(expressed)
     print('\n%s: %d people with genomic sequences and both prototype runs (compared over [%d, length - 12))' % (study, npeople, lo))
-    print('| method | inferred alleles: right / wrong / unjudged | new alleles: right / wrong / unjudged | missing (of genomic alleles expressed and assembled) |')
-    print('|---|---|---|---|')
+    print('| method | final-set alleles: right / wrong / unjudged | new alleles (not in the default set): right / wrong / unjudged | re-added alleles | missing (of genomic alleles expressed and assembled) |')
+    print('|---|---|---|---|---|')
     for meth, c in tot.items():
         n = newinfo[meth]
-        print('| %s | %d / %d / %d | %d / %d / %d | %d of %d |' % (meth, c['right'], c['wrong'], c['unjudged'], n['right'], n['wrong'], n['unjudged'], c['missing'], c['expressed']))
+        print('| %s | %d / %d / %d | %d / %d / %d | %d | %d of %d |' % (meth, c['right'], c['wrong'], c['unjudged'], n['right'], n['wrong'], n['unjudged'], n['readded'], c['missing'], c['expressed']))
