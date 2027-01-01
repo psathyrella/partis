@@ -18,7 +18,7 @@ for fn in glob.glob(B + '/rodriguez-genomic/vdjb-csv/*.csv'):
     for r in csv.DictReader(open(fn)):
         if r['gene'].startswith('IGHV') and r['V-REGION']: gen[r['subject']].add(r['V-REGION'].upper())
 default = glutils.read_glfo('/tmp/dralph/wt-af/data/germlines/human', 'igh')['seqs']['v']
-dkeys = set(x[:-12] for x in default.values())  # a new allele: a final-set allele whose sequence (less its last 12 bases) isn't in the default set
+dkeys = set(x[:-12] for x in default.values())  # a novel allele: a final-set allele whose sequence (less its last 12 bases) isn't in the default set
 def dist(a, b, lo):
     n = min(len(a), len(b)) - 12
     return sum(x != y for x, y in zip(a[lo:n], b[lo:n]))
@@ -71,7 +71,7 @@ for study in studies:
             tot[meth]['missing'] += sum(1 for g in expressed if not any(dist(g, x, lo) == 0 for x in st.values()))
             tot[meth]['expressed'] += len(expressed)
     print('\n%s: %d people with genomic sequences and both prototype runs (compared over [%d, length - 12))' % (study, npeople, lo))
-    print('| method | final-set alleles: right / wrong / unjudged | new alleles (not in the default set): right / wrong / unjudged | re-added alleles | missing (of genomic alleles expressed and assembled) |')
+    print('| method | final-set alleles: right / wrong / unjudged | novel alleles (not in the default set): right / wrong / unjudged | re-added alleles (new alleles in the default set) | missing (of genomic alleles expressed and assembled) |')
     print('|---|---|---|---|---|')
     for meth, c in tot.items():
         n = newinfo[meth]
