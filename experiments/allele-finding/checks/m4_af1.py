@@ -6,7 +6,8 @@ runs = sorted(os.path.dirname(f)[len(B + '/af1-spans/'):] for f in glob.glob(B +
 print('| settings | full size | 2,000 reads | 500 reads |')
 print('|---|---|---|---|')
 for lab, fn in [('current (kcpdhkgilevr)', lambda r, s: ('/tmp/dralph/alrm/af/rep/af1-rec/%s/score-li-kcpdhkgilevr%s.json' % (r, s), 'f8i1-kcpdhkgilevr%s-t0.1' % s)),
-                ('masking, 4-base 3\' margin (m4evr)', lambda r, s: ('%s/af1-spans/%s/score-m4ev%sr.json' % (B, r, s), 'f8i1-m4ev%sr-t0.1' % s))]:
+                ('masking, 4-base 3\' margin (m4evr)', lambda r, s: ('%s/af1-spans/%s/score-m4ev%sr.json' % (B, r, s), 'f8i1-m4ev%sr-t0.1' % s)),
+                ('m4evr, reads past the cysteine dropped (m4evcr)', lambda r, s: ('%s/af1-spans/%s/score-m4evc%sr.json' % (B, r, s), 'f8i1-m4evc%sr-t0.1' % s))]:
     cells = []
     for s in ['', '-n2000', '-n500']:
         m = sp = n = 0

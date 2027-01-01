@@ -51,6 +51,7 @@ parser.add_argument('--max-w', type=float, help='upper limit on w, each (positio
 parser.add_argument('--spans', choices=['mask', 'quantile', 'cap'], help='(P17; needs --keep-clone-reads and an afrec.json with \'spans\') which positions of each read count, from every read\'s V span: mask: each read is observed only inside its own span less --span-margin at each end, and no read is dropped; quantile: main\'s way, each gene leaves out the 5\' and 3\' deletion lengths that cover --span-quantile of its reads, drops reads with longer deletions, and is left out if fewer than 150 positions remain; cap: as quantile at 0.99, with each exclusion at most --span-cap')
 parser.add_argument('--span-margin', type=int, default=0, help='--spans mask: positions left out inside the 5\' end of each read\'s span (and inside the 3\' end, unless --span-margin-3p is set)')
 parser.add_argument('--span-margin-3p', type=int, help='--spans mask: positions left out inside the 3\' end of each read\'s span (default: --span-margin)')
+parser.add_argument('--drop-past-cyst', help='--spans: comma-separated germline dirs (later ones override earlier) whose conserved cysteine positions are used to drop every read whose V span ends before the end of its gene\'s cysteine codon (span end < cyst + 3): a V 3\' deletion never removes the cysteine, so such a read\'s V 3\' end is wrong')
 parser.add_argument('--span-quantile', type=float, default=0.99, help='--spans quantile')
 parser.add_argument('--span-cap', type=int, default=15, help='--spans cap')
 parser.add_argument('--plotdir', help='if set, write plots of every step (h(x), single-position test, group test, template test, clone collapse) and an index.html here')
@@ -58,6 +59,13 @@ args = parser.parse_args()
 
 rec = json.load(open(args.afrec))
 glseqs = json.load(open(args.gl_seqs))
+cyst_pos = None
+if args.drop_past_cyst is not None:
+    sys.path.insert(0, '/tmp/dralph/wt-af')
+    from partis import glutils as _glutils
+    cyst_pos = {}
+    for _d in args.drop_past_cyst.split(','):
+        cyst_pos.update(_glutils.read_glfo(_d, 'igh')['cyst-positions'])
 chosen = set(rec['chosen'])
 PLOT_STASH = {}  # the single-position test's per-gene values, kept for plotting (--plotdir)
 if args.plotdir is not None:
@@ -71,6 +79,10 @@ def unobs(m):
     return getattr(m, 'u', frozenset())
 def span_records():  # (P17, --spans) uid -> (gene, n, observed mutations, unobserved positions) from rec['spans'], or None for a read that is dropped
     sp = rec['spans']
+    if cyst_pos is not None:  # --drop-past-cyst: drop reads whose V ends before the end of the conserved cysteine codon
+        missing = set(g for g, _, _, _, _ in sp.values() if g not in cyst_pos)
+        assert not missing, 'no cysteine position for %s' % ' '.join(sorted(missing))
+        sp = {u : v for u, v in sp.items() if v[2] >= cyst_pos[v[0]] + 3}
     excl = {}
     if args.spans in ('quantile', 'cap'):
         dels = collections.defaultdict(lambda: ([], []))
