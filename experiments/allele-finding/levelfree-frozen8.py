@@ -24,6 +24,7 @@ parser.add_argument('--min-rho', type=float, default=0.02)
 parser.add_argument('--min-lr', type=float, default=30.)
 parser.add_argument('--min-lr-candidate', type=float, default=10., help='single-position test threshold for positions that go on to grouping; a group of 2 or more is then tested jointly at --min-lr, a single position needs --min-lr in the single-position test too')
 parser.add_argument('--min-count', type=int, default=5, help='skip (p, b) carried by fewer reads than this')
+parser.add_argument('--min-carriers', type=int, default=0, help='an inferred allele needs at least this many reads in the group test with all of its bases (with --keep-clone-reads, at most one per collapse group, since later reads of a group are unobserved at positions mutated in an earlier one). Main\'s allele finding needs 30 mutated reads at a position (n_muted_min), counting one read per clone')
 parser.add_argument('--max-snps', type=int, default=8)
 parser.add_argument('--n-rounds', type=int, default=2)
 parser.add_argument('--keep-snp-changes', action='store_true', help='keep an allele found in round 2 that changes one of the SNPs of the new allele it was found on (its sequence already has the change), instead of discarding it')
@@ -503,6 +504,8 @@ def call_alleles(template, tseq, reads, depth=0):
                                 null_label='SHM only (rho = 0), each position at its w fitted with rho = 0' if args.stage3_null_w0 else 'SHM only (rho = 0)',
                                 alt_label='share rho, plus SHM at each position\'s w fitted with rho free (a separate fit)' if args.stage3_null_w0 else 'share rho, plus the same SHM')
         if s3['rho'] < args.min_rho or s3['lr'] < args.min_lr:
+            continue
+        if s3['n_all'] < args.min_carriers:
             continue
         if args.x0_check and not s3['x0_ok']:
             if args.debug:
