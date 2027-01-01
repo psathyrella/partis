@@ -2,11 +2,11 @@
 # real3/rodriguez-genomic/). Sequences are compared by Hamming distance over [lo, shorter length - 12) (lo = 0 for 5' RACE, 50 for FR-primer libraries,
 # whose reads start inside V), never by name. Each inferred allele x is
 #   right   if it equals one of the person's genomic sequences,
-#   wrong   if it doesn't but the person's assembly has a sequence within 8 differences (a gene that was assembled, with a different allele),
-#   unjudged if no genomic sequence is within 8 (the gene is probably not assembled; assemblies have gaps).
+#   wrong   if it doesn't but the person has a genomic sequence within 8 differences (the gene is in their genomic sequences, with a different allele),
+#   unjudged if no genomic sequence is within 8 (the gene is probably missing from their genomic sequences, which have gaps).
 # With --by-gene, each genomic sequence is given the gene(s) of its nearest alleles in the default set (by sequence; ties give several), and an inferred
 # allele that isn't right is wrong only if the person has a genomic sequence of its own gene (the template's, for a new allele), else unjudged.
-# missing: genomic sequences g with some inferred allele (any method) within 8 differences (the gene is expressed and assembled) that the method lacks.
+# missing: genomic sequences g with some inferred allele (any method) within 8 differences (the gene is expressed and in the genomic sequences) that the method lacks.
 # genomic_score.py [study ...]   (default rodriguez-race rodriguez-primer)
 import sys, os, csv, glob, json, collections
 sys.path.insert(0, '/tmp/dralph/wt-af'); from partis import glutils
@@ -27,7 +27,7 @@ def final_sets(O):
     if os.path.isdir(O + '/partis-s/sw/germline-sets/igh'): out['main'] = glutils.read_glfo(O + '/partis-s/sw/germline-sets', 'igh')['seqs']['v']
     removal = glutils.read_glfo(O + '/allele-removal-s', 'igh')['seqs']['v']
     out['removal'] = dict(removal)
-    for tag, lab in [('q99evr', 'prototype, main\'s 99% quantile'), ('m4evr', 'prototype, masking 4-base 3\' margin'), ('m4evcr', 'prototype, masking, reads past the cysteine dropped')]:
+    for tag, lab in [('q99evr', 'prototype, main\'s 99% quantile'), ('m4evr', 'prototype, masking 4-base 3\' margin'), ('m4evcr', 'prototype, masking, reads past the cysteine dropped')] + [('m4evmc%dcr' % N, 'prototype, m4evcr, at least %d carriers' % N) for N in (10, 20, 30)]:
         f = O + '/f8i1-%s-t0.1.json' % tag
         if not os.path.exists(f): continue
         pr = json.load(open(f)); seqs = dict(removal)
@@ -71,7 +71,7 @@ for study in studies:
             tot[meth]['missing'] += sum(1 for g in expressed if not any(dist(g, x, lo) == 0 for x in st.values()))
             tot[meth]['expressed'] += len(expressed)
     print('\n%s: %d people with genomic sequences and both prototype runs (compared over [%d, length - 12))' % (study, npeople, lo))
-    print('| method | final-set alleles: right / wrong / unjudged | novel alleles (not in the default set): right / wrong / unjudged | re-added alleles (new alleles in the default set) | missing (of genomic alleles expressed and assembled) |')
+    print('| method | final-set alleles: right / wrong / unjudged | novel alleles (not in the default set): right / wrong / unjudged | re-added alleles (inferred alleles in the default set) | missing (of genomic sequences of expressed genes) |')
     print('|---|---|---|---|---|')
     for meth, c in tot.items():
         n = newinfo[meth]

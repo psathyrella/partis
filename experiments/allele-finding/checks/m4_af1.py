@@ -7,7 +7,8 @@ print('| settings | full size | 2,000 reads | 500 reads |')
 print('|---|---|---|---|')
 for lab, fn in [('current (kcpdhkgilevr)', lambda r, s: ('/tmp/dralph/alrm/af/rep/af1-rec/%s/score-li-kcpdhkgilevr%s.json' % (r, s), 'f8i1-kcpdhkgilevr%s-t0.1' % s)),
                 ('masking, 4-base 3\' margin (m4evr)', lambda r, s: ('%s/af1-spans/%s/score-m4ev%sr.json' % (B, r, s), 'f8i1-m4ev%sr-t0.1' % s)),
-                ('m4evr, reads past the cysteine dropped (m4evcr)', lambda r, s: ('%s/af1-spans/%s/score-m4evc%sr.json' % (B, r, s), 'f8i1-m4evc%sr-t0.1' % s))]:
+                ('m4evr, reads past the cysteine dropped (m4evcr)', lambda r, s: ('%s/af1-spans/%s/score-m4evc%sr.json' % (B, r, s), 'f8i1-m4evc%sr-t0.1' % s))] + \
+               [('m4evcr, at least %d carriers (m4evmc%dcr)' % (N, N), lambda r, s, N=N: ('%s/af1-spans/%s/score-m4evmc%dc%sr.json' % (B, r, N, s), 'f8i1-m4evmc%dc%sr-t0.1' % (N, s))) for N in (10, 20, 30)]:
     cells = []
     for s in ['', '-n2000', '-n500']:
         m = sp = n = 0
